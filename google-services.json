@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "428556775468",
+    "project_id": "cinematic-editor-1b0a8",
+    "storage_bucket": "cinematic-editor-1b0a8.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:428556775468:android:8be8603aeeeae5976ee189",
+        "android_client_info": {
+          "package_name": "com.cineforge.cinematic_editor"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBXEbiP3Q7AG3W-s75iWDy4B7KdjtKwuPs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
