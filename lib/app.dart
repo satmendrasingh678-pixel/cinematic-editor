@@ -10,7 +10,7 @@ class CinematicApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final GoRouter router = ref.watch(routerProvider);
+    final GoRouter router = appRouter;
 
     return MaterialApp.router(
       title: 'Cinematic Editor',
