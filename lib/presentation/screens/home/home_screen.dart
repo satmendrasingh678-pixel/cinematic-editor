@@ -7,6 +7,7 @@ import '../../../domain/entities/course.dart';
 import '../../../domain/entities/template.dart';
 import '../../providers/content_providers.dart';
 import '../../widgets/template_card.dart';
+import 'package:go_router/go_router.dart';
 
 /// Home: pick a look, or learn the craft.
 ///
@@ -23,9 +24,14 @@ class HomeScreen extends ConsumerWidget {
         ref.watch(templatesProvider);
     final AsyncValue<List<Course>> courses = ref.watch(coursesProvider);
 
-    return Scaffold(
+    return Scaffold( 
       backgroundColor: AppColors.bg,
-      body: SafeArea(
+  floatingActionButton: FloatingActionButton.extended(
+    onPressed: () => context.push('/seed'),
+    icon: const Icon(Icons.dataset_outlined),
+    label: const Text('Seed test data'),
+  ),
+  body: SafeArea(
         child: RefreshIndicator(
           color: AppColors.accent,
           backgroundColor: AppColors.surfaceRaised,
