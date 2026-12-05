@@ -1,0 +1,56 @@
+name: cinematic_editor
+description: "Cinematic video editing app — courses, cinematic templates, timeline editor and hardware-accelerated export."
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Backend
+  firebase_core: ^5.2.0
+  firebase_auth: ^7.1.0
+  cloud_firestore: ^7.2.0
+  firebase_storage: ^14.1.0
+
+  # State management + routing
+  flutter_riverpod: ^3.5.0
+  go_router: ^18.1.5
+
+  # Flutter 3.47+ moved Material out of the framework package; this is the
+  # supported import path (package:material_ui/material_ui.dart).
+  material_ui: ^1.1.0
+
+  # Media + files (used from Part 3 onwards)
+  image_picker: ^1.2.4
+  video_player: ^2.14.1
+  path_provider: ^2.1.6
+
+  # Render engine. NOTE: the meta package `ffmpeg_kit_flutter_new` ships the
+  # "Full GPL" build (x264/x265). `..._full` is every library EXCEPT the GPL
+  # codecs, which is what a closed-source paid app needs. We encode with the
+  # platform hardware encoders (h264_mediacodec / h264_videotoolbox).
+  ffmpeg_kit_flutter_new_full: ^3.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/luts/
+
+  fonts:
+    # Variable fonts: weight is applied with FontVariation in theme.dart.
+    - family: PlayfairDisplay
+      fonts:
+        - asset: assets/fonts/PlayfairDisplay.ttf
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter.ttf

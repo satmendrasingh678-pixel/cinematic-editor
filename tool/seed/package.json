@@ -1,0 +1,17 @@
+{
+  "name": "cinematic-seed",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Seeds Firestore (templates, courses, lessons) and Storage (template manifests + assets).",
+  "scripts": {
+    "seed": "node index.js",
+    "seed:dry": "node index.js --dry-run"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.0.0"
+  }
+}

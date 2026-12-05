@@ -1,0 +1,32 @@
+rules_version = '2';
+
+// Cinematic Editor — Storage rules.
+//
+// templates/  public read  (LUTs, SFX, manifests, preview clips)
+// courses/    public read  (HLS playlists + segments)
+// users/{uid} owner only   (drafts, exports) with a 500 MB per-object cap.
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    match /templates/{allPaths=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /courses/{allPaths=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /users/{uid}/{allPaths=**} {
+      allow read, write: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.size < 500 * 1024 * 1024;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

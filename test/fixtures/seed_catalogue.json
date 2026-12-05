@@ -1,0 +1,278 @@
+{
+  "source": "tool/seed/data/templates.js",
+  "templates": [
+    {
+      "slug": "kgf_action",
+      "doc": {
+        "minClips": 4,
+        "maxClips": 5,
+        "manifestPath": "templates/kgf_action/v1/manifest.json"
+      },
+      "manifest": {
+        "version": 1,
+        "clips": {
+          "min": 4,
+          "max": 5,
+          "maxSecondsPerClip": 2.2
+        },
+        "grade": {
+          "lutPath": "luts/kgf_action.cube",
+          "lutMix": 1,
+          "contrast": 1.12,
+          "saturation": 0.86,
+          "brightness": -0.02,
+          "vignette": true
+        },
+        "transition": {
+          "type": "flash",
+          "duration": 0.18
+        },
+        "timing": {
+          "speed": 0.9,
+          "beatPerClip": 2.2
+        },
+        "sfx": [
+          {
+            "file": "sfx/whoosh_low.m4a",
+            "atClip": 1,
+            "gain": 0.4
+          },
+          {
+            "file": "sfx/impact_boom.m4a",
+            "atClip": 3,
+            "gain": 0.35
+          }
+        ],
+        "title": {
+          "styleId": "bold_condensed",
+          "defaultText": "CHAPTER ONE",
+          "position": "lowerThird"
+        },
+        "music": {
+          "file": "music/epic_bed.m4a",
+          "gain": 0.5,
+          "duckUnderDialogue": true
+        },
+        "export": {
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "bitrateKbps": 12000,
+          "audioBitrateKbps": 192
+        }
+      }
+    },
+    {
+      "slug": "interstellar_scifi",
+      "doc": {
+        "minClips": 3,
+        "maxClips": 4,
+        "manifestPath": "templates/interstellar_scifi/v1/manifest.json"
+      },
+      "manifest": {
+        "version": 1,
+        "clips": {
+          "min": 3,
+          "max": 4,
+          "maxSecondsPerClip": 4
+        },
+        "grade": {
+          "lutPath": "luts/interstellar_scifi.cube",
+          "lutMix": 0.9,
+          "contrast": 1.04,
+          "saturation": 0.62,
+          "brightness": 0.01,
+          "vignette": true
+        },
+        "transition": {
+          "type": "fade",
+          "duration": 0.6
+        },
+        "timing": {
+          "speed": 0.8,
+          "beatPerClip": 3.6
+        },
+        "sfx": [
+          {
+            "file": "sfx/drone_swell.m4a",
+            "atClip": 1,
+            "gain": 0.3
+          }
+        ],
+        "title": {
+          "styleId": "thin_serif_upper",
+          "defaultText": "BEYOND",
+          "position": "center"
+        },
+        "music": {
+          "file": "music/organ_drone.m4a",
+          "gain": 0.45,
+          "duckUnderDialogue": true
+        },
+        "export": {
+          "width": 1920,
+          "height": 1080,
+          "fps": 24,
+          "bitrateKbps": 10000,
+          "audioBitrateKbps": 192
+        }
+      }
+    },
+    {
+      "slug": "romantic_bollywood",
+      "doc": {
+        "minClips": 3,
+        "maxClips": 5,
+        "manifestPath": "templates/romantic_bollywood/v1/manifest.json"
+      },
+      "manifest": {
+        "version": 1,
+        "clips": {
+          "min": 3,
+          "max": 5,
+          "maxSecondsPerClip": 3
+        },
+        "grade": {
+          "lutPath": "luts/romantic_bollywood.cube",
+          "lutMix": 0.85,
+          "contrast": 0.98,
+          "saturation": 1.12,
+          "brightness": 0.03,
+          "vignette": false
+        },
+        "transition": {
+          "type": "smoothleft",
+          "duration": 0.45
+        },
+        "timing": {
+          "speed": 1,
+          "beatPerClip": 2.8
+        },
+        "sfx": [],
+        "title": {
+          "styleId": "script_thin",
+          "defaultText": "forever",
+          "position": "lowerThird"
+        },
+        "music": {
+          "file": "music/strings_soft.m4a",
+          "gain": 0.55,
+          "duckUnderDialogue": true
+        },
+        "export": {
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "bitrateKbps": 12000,
+          "audioBitrateKbps": 192
+        }
+      }
+    },
+    {
+      "slug": "tarantino_crime",
+      "doc": {
+        "minClips": 3,
+        "maxClips": 5,
+        "manifestPath": "templates/tarantino_crime/v1/manifest.json"
+      },
+      "manifest": {
+        "version": 1,
+        "clips": {
+          "min": 3,
+          "max": 5,
+          "maxSecondsPerClip": 2
+        },
+        "grade": {
+          "lutPath": "luts/tarantino_crime.cube",
+          "lutMix": 1,
+          "contrast": 1.18,
+          "saturation": 0.78,
+          "brightness": -0.03,
+          "vignette": true
+        },
+        "transition": {
+          "type": "fadeblack",
+          "duration": 0.12
+        },
+        "timing": {
+          "speed": 1,
+          "beatPerClip": 1.8
+        },
+        "sfx": [
+          {
+            "file": "sfx/vinyl_needle.m4a",
+            "atClip": 1,
+            "gain": 0.28
+          }
+        ],
+        "title": {
+          "styleId": "bold_condensed",
+          "defaultText": "CHAPTER TWO",
+          "position": "lowerThird"
+        },
+        "music": {
+          "file": "music/surf_rock.m4a",
+          "gain": 0.6,
+          "duckUnderDialogue": true
+        },
+        "export": {
+          "width": 1920,
+          "height": 1080,
+          "fps": 24,
+          "bitrateKbps": 11000,
+          "audioBitrateKbps": 192
+        }
+      }
+    },
+    {
+      "slug": "retro_bollywood",
+      "doc": {
+        "minClips": 3,
+        "maxClips": 3,
+        "manifestPath": "templates/retro_bollywood/v1/manifest.json"
+      },
+      "manifest": {
+        "version": 1,
+        "clips": {
+          "min": 3,
+          "max": 3,
+          "maxSecondsPerClip": 3.5
+        },
+        "grade": {
+          "lutPath": "luts/retro_bollywood.cube",
+          "lutMix": 0.8,
+          "contrast": 1.02,
+          "saturation": 1.06,
+          "brightness": 0.02,
+          "vignette": false
+        },
+        "transition": {
+          "type": "circlecrop",
+          "duration": 0.4
+        },
+        "timing": {
+          "speed": 0.95,
+          "beatPerClip": 3.2
+        },
+        "sfx": [],
+        "title": {
+          "styleId": "retro_fill",
+          "defaultText": "EK BAAR",
+          "position": "top"
+        },
+        "music": {
+          "file": "music/retro_bed.m4a",
+          "gain": 0.5,
+          "duckUnderDialogue": true
+        },
+        "export": {
+          "width": 1920,
+          "height": 1080,
+          "fps": 30,
+          "bitrateKbps": 12000,
+          "audioBitrateKbps": 192
+        }
+      }
+    }
+  ]
+}
