@@ -420,3 +420,4 @@ class _Notice extends StatelessWidget {
     );
   }
 }
+String? _asText(Object? value) => value is String ? value : null;
