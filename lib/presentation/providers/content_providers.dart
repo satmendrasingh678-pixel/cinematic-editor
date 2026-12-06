@@ -4,12 +4,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../domain/entities/course.dart';
 import '../../../domain/entities/template.dart';
 
-// Firestore silently drops every document that lacks the field a query orders
-// by, so orderBy('createdAt') returns an empty list while the seeded documents
-// have no createdAt. These providers read the collections unordered and sort
-// newest-first on the client instead.
-
-/// Milliseconds for a createdAt stored as Timestamp, DateTime, int or ISO string.
 int? _createdAtMillis(Map<String, dynamic> data) {
   final value = data['createdAt'];
   if (value is Timestamp) return value.millisecondsSinceEpoch;
@@ -19,7 +13,6 @@ int? _createdAtMillis(Map<String, dynamic> data) {
   return null;
 }
 
-/// Newest first; documents without a usable createdAt sink to the bottom.
 int _compareByCreatedAt(
   QueryDocumentSnapshot<Map<String, dynamic>> a,
   QueryDocumentSnapshot<Map<String, dynamic>> b,
@@ -42,14 +35,14 @@ final templatesProvider = StreamProvider<List<Template>>((ref) {
   return FirebaseFirestore.instance
       .collection('templates')
       .snapshots()
-      .map((snapshot) => _sortedDocs(snapshot).map(Template.fromDoc).toList());
+      .map((snapshot) => _sortedDocs(snapshot).map((doc) => Template.fromMap(doc.data(), doc.id)).toList());
 });
 
 final coursesProvider = StreamProvider<List<Course>>((ref) {
   return FirebaseFirestore.instance
       .collection('courses')
       .snapshots()
-      .map((snapshot) => _sortedDocs(snapshot).map(Course.fromDoc).toList());
+      .map((snapshot) => _sortedDocs(snapshot).map((doc) => Course.fromMap(doc.data(), doc.id)).toList());
 });
 
 final templateByIdProvider = StreamProvider.family<Template?, String>((ref, id) {
@@ -57,7 +50,7 @@ final templateByIdProvider = StreamProvider.family<Template?, String>((ref, id) 
       .collection('templates')
       .doc(id)
       .snapshots()
-      .map((doc) => doc.exists ? Template.fromDoc(doc) : null);
+      .map((doc) => doc.exists ? Template.fromMap(doc.data()!, doc.id) : null);
 });
 
 final courseByIdProvider = StreamProvider.family<Course?, String>((ref, id) {
@@ -65,6 +58,5 @@ final courseByIdProvider = StreamProvider.family<Course?, String>((ref, id) {
       .collection('courses')
       .doc(id)
       .snapshots()
-      .map((doc) => doc.exists ? Course.fromDoc(doc) : null);
+      .map((doc) => doc.exists ? Course.fromMap(doc.data()!, doc.id) : null);
 });
-final firebaseStatusProvider = Provider<bool>((ref) => true);
