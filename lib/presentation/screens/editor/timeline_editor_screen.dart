@@ -9,6 +9,7 @@ import '../../../core/theme/theme.dart';
 import '../../../core/video/ffmpeg_command_builder.dart';
 import '../../../core/video/video_render_service.dart';
 import '../../../domain/entities/editor_project.dart';
+import '../../../domain/entities/sticker_overlay.dart';
 import '../../../domain/entities/template.dart';
 import '../../../domain/entities/template_manifest.dart';
 import '../../../domain/entities/text_overlay.dart';
@@ -59,6 +60,10 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
   double _pixelsPerSecond = 48;
   String? _selectedClipId;
   String? _selectedOverlayId;
+  String? _selectedStickerId;
+
+  /// See [_stickerPinchStart].
+  double? _pinchBaseRatio;
   String? _monitorOverride;
   RenderTask? _previewTask;
   bool _preparingPreview = false;
@@ -333,6 +338,78 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
     );
   }
 
+  /// Opens the sticker picker at the playhead. Picking art writes the sticker to
+  /// the document straight away, so the monitor behind the sheet shows exactly
+  /// what the export will burn in.
+  Future<void> _stickerSheet() async {
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null || project.clips.isEmpty) {
+      _toast('Add a clip first');
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.large)),
+      ),
+      builder: (BuildContext context) => _StickerSheet(
+        playhead: _playhead,
+        projectLimit: project.duration,
+        onPicked: _addSticker,
+        selectedStickerId: _selectedStickerId,
+      ),
+    );
+  }
+
+  /// Places one sticker at the playhead, centred, and selects it.
+  void _addSticker(StickerAsset art) {
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null) return;
+
+    final Duration start = _playhead >= project.duration ? Duration.zero : _playhead;
+    final Duration wanted = start + const Duration(seconds: 3);
+    final StickerOverlay sticker = StickerOverlay(
+      id: 'sticker_${DateTime.now().microsecondsSinceEpoch}',
+      asset: art.asset,
+      start: start,
+      end: wanted > project.duration ? project.duration : wanted,
+    );
+    _editor.addSticker(sticker);
+    setState(() => _selectedStickerId = sticker.id);
+    _toast('${art.label} added');
+  }
+
+  /// Same rule as text: a delta in frame fractions, never in pixels.
+  void _moveSticker(String stickerId, double dx, double dy) {
+    _editor.editSticker(
+      stickerId,
+      (StickerOverlay sticker) =>
+          sticker.movedTo(sticker.x + dx, sticker.y + dy),
+    );
+  }
+
+  /// Size at the moment a pinch began. `ScaleUpdateDetails.scale` is relative
+  /// to the gesture's start, so it has to be applied to this, not multiplied
+  /// into the live value on every frame (which compounds).
+  void _stickerPinchStart(String stickerId) {
+    _pinchBaseRatio =
+        ref.read(editorProjectProvider)?.stickerById(stickerId)?.scaleRatio;
+    setState(() => _selectedStickerId = stickerId);
+  }
+
+  /// Pinch scales from the size the sticker had when the fingers landed.
+  void _scaleSticker(String stickerId, double factor) {
+    final double? base = _pinchBaseRatio;
+    if (base == null) return;
+    _editor.editSticker(
+      stickerId,
+      (StickerOverlay sticker) => sticker.scaledTo(base * factor),
+    );
+  }
+
   Future<void> _titleDialog() async {
     final EditorProject? project = ref.read(editorProjectProvider);
     if (project == null) return;
@@ -470,6 +547,12 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
               onSelectOverlay: (String id) =>
                   setState(() => _selectedOverlayId = id),
               onMoveOverlay: _moveOverlay,
+              selectedStickerId: _selectedStickerId,
+              onSelectSticker: (String id) =>
+                  setState(() => _selectedStickerId = id),
+              onMoveSticker: _moveSticker,
+              onScaleSticker: _scaleSticker,
+              onPinchStart: _stickerPinchStart,
             ),
             const SizedBox(height: AppSpace.sm),
             _TransportBar(
@@ -505,6 +588,7 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
               onTrim: _trimSheet,
               onDelete: _delete,
               onText: _textSheet,
+              onSticker: _stickerSheet,
               onTitle: _titleDialog,
               onMusic: () {
                 _editor.toggleMusic();
@@ -599,6 +683,11 @@ class _Monitor extends StatelessWidget {
     required this.selectedOverlayId,
     required this.onSelectOverlay,
     required this.onMoveOverlay,
+    required this.selectedStickerId,
+    required this.onSelectSticker,
+    required this.onMoveSticker,
+    required this.onScaleSticker,
+    required this.onPinchStart,
   });
 
   final EditorProject project;
@@ -607,6 +696,11 @@ class _Monitor extends StatelessWidget {
   final String? selectedOverlayId;
   final ValueChanged<String> onSelectOverlay;
   final void Function(String id, double dx, double dy) onMoveOverlay;
+  final String? selectedStickerId;
+  final ValueChanged<String> onSelectSticker;
+  final void Function(String id, double dx, double dy) onMoveSticker;
+  final void Function(String id, double factor) onScaleSticker;
+  final ValueChanged<String> onPinchStart;
 
   @override
   Widget build(BuildContext context) {
@@ -669,6 +763,46 @@ class _Monitor extends StatelessWidget {
                             overlay: overlay,
                             fontSize: height * overlay.sizeRatio,
                             selected: overlay.id == selectedOverlayId,
+                          ),
+                        ),
+                      ),
+                    // Stickers sit above the text, matching the order the
+                    // filtergraph lays the layers down in. The box is sized
+                    // explicitly rather than left to the child's intrinsic size,
+                    // so the tap and drag target is exactly the sticker you see
+                    // — and the bundled art is square, so width = height here,
+                    // just as `scale2ref` keeps it in the export.
+                    for (final StickerOverlay sticker
+                        in project.stickersAt(playhead))
+                      Positioned(
+                        left: sticker.x * width - (sticker.scaleRatio * width) / 2,
+                        top: sticker.y * height - (sticker.scaleRatio * width) / 2,
+                        width: sticker.scaleRatio * width,
+                        height: sticker.scaleRatio * width,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onSelectSticker(sticker.id),
+                          // One recogniser for drag and pinch: two competing
+                          // ones would fight and drop the first finger.
+                          // `details.scale` is measured from the start of the
+                          // gesture, so the base size is captured there rather
+                          // than multiplied in on every frame.
+                          onScaleStart: (_) => onPinchStart(sticker.id),
+                          onScaleUpdate: (ScaleUpdateDetails details) {
+                            if (details.pointerCount > 1) {
+                              onScaleSticker(sticker.id, details.scale);
+                              return;
+                            }
+                            onMoveSticker(
+                              sticker.id,
+                              details.focalPointDelta.dx / width,
+                              details.focalPointDelta.dy / height,
+                            );
+                          },
+                          child: Image.asset(
+                            sticker.asset,
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.medium,
                           ),
                         ),
                       ),
@@ -919,6 +1053,7 @@ class _Toolbar extends StatelessWidget {
     required this.onTrim,
     required this.onDelete,
     required this.onText,
+    required this.onSticker,
     required this.onTitle,
     required this.onMusic,
     required this.onExport,
@@ -932,6 +1067,7 @@ class _Toolbar extends StatelessWidget {
   final VoidCallback onTrim;
   final VoidCallback onDelete;
   final VoidCallback onText;
+  final VoidCallback onSticker;
   final VoidCallback onTitle;
   final VoidCallback onMusic;
   final VoidCallback onExport;
@@ -964,6 +1100,12 @@ class _Toolbar extends StatelessWidget {
                     label: 'Text',
                     onTap: onText,
                     active: project.overlays.isNotEmpty,
+                  ),
+                  _Tool(
+                    icon: Icons.emoji_emotions_outlined,
+                    label: 'Sticker',
+                    onTap: onSticker,
+                    active: project.stickers.isNotEmpty,
                   ),
                   _Tool(icon: Icons.content_cut_rounded, label: 'Split', onTap: onSplit),
                   _Tool(icon: Icons.speed_rounded, label: 'Speed', onTap: onSpeed),
@@ -1486,6 +1628,168 @@ class _Pill extends StatelessWidget {
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Sticker picker: place bundled art at the playhead, then size or delete the
+/// one that is selected.
+class _StickerSheet extends ConsumerWidget {
+  const _StickerSheet({
+    required this.playhead,
+    required this.projectLimit,
+    required this.onPicked,
+    required this.selectedStickerId,
+  });
+
+  final Duration playhead;
+  final Duration projectLimit;
+  final ValueChanged<StickerAsset> onPicked;
+  final String? selectedStickerId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final EditorProject? project = ref.watch(editorProjectProvider);
+    final StickerOverlay? selected =
+        selectedStickerId == null ? null : project?.stickerById(selectedStickerId!);
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.lg,
+          AppSpace.md,
+          AppSpace.lg,
+          AppSpace.lg,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text('Stickers', style: AppType.title20),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded, color: AppColors.muted),
+                  tooltip: 'Close',
+                ),
+              ],
+            ),
+            Text(
+              'Tap one to place it at the playhead '
+              '(${_fmt(playhead)} of ${_fmt(projectLimit)}). It stays on screen '
+              'for 3 s from there.',
+              style: AppType.body14.copyWith(color: AppColors.muted),
+            ),
+            const SizedBox(height: AppSpace.md),
+            Wrap(
+              spacing: AppSpace.sm,
+              runSpacing: AppSpace.sm,
+              children: <Widget>[
+                for (final StickerAsset art in bundledStickers)
+                  _StickerChip(
+                    art: art,
+                    onTap: () {
+                      onPicked(art);
+                      Navigator.of(context).pop();
+                    },
+                  ),
+              ],
+            ),
+            if (selected != null) ...<Widget>[
+              const SizedBox(height: AppSpace.md),
+              const Divider(color: AppColors.border, height: 1),
+              const SizedBox(height: AppSpace.md),
+              Text(
+                'This ${_labelFor(selected.asset)} — drag it on the video, '
+                'pinch to resize',
+                style: AppType.body14.copyWith(color: AppColors.text),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              Row(
+                children: <Widget>[
+                  for (int i = 0; i < StickerOverlay.presetScales.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(right: AppSpace.sm),
+                      child: _Pill(
+                        label: const <String>['S', 'M', 'L'][i],
+                        selected: (selected.scaleRatio -
+                                    StickerOverlay.presetScales[i])
+                                .abs() <
+                            0.01,
+                        onTap: () => ref
+                            .read(editorProjectProvider.notifier)
+                            .editSticker(
+                              selected.id,
+                              (StickerOverlay sticker) => sticker.scaledTo(
+                                StickerOverlay.presetScales[i],
+                              ),
+                            ),
+                      ),
+                    ),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: () => ref
+                        .read(editorProjectProvider.notifier)
+                        .removeSticker(selected.id),
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                    label: const Text('Remove'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.danger,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _labelFor(String asset) {
+    for (final StickerAsset art in bundledStickers) {
+      if (art.asset == asset) return art.label.toLowerCase();
+    }
+    return 'sticker';
+  }
+
+  static String _fmt(Duration d) {
+    final int m = d.inMinutes;
+    final int s = d.inSeconds % 60;
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+}
+
+class _StickerChip extends StatelessWidget {
+  const _StickerChip({required this.art, required this.onTap});
+
+  final StickerAsset art;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Sticker ${art.label}',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          width: 72,
+          height: 72,
+          padding: const EdgeInsets.all(AppSpace.sm),
+          decoration: BoxDecoration(
+            color: AppColors.surfaceRaised,
+            borderRadius: AppRadius.smallAll,
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Image.asset(art.asset, fit: BoxFit.contain),
         ),
       ),
     );

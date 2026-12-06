@@ -1,4 +1,5 @@
 import '../../domain/entities/editor_project.dart';
+import '../../domain/entities/sticker_overlay.dart';
 import '../../domain/entities/template_manifest.dart';
 import '../../domain/entities/text_overlay.dart';
 import '../../domain/entities/timeline_clip.dart';
@@ -59,6 +60,7 @@ class ExportRequest {
     this.sfx = const <SfxTrack>[],
     this.fontPath,
     this.overlayTextPaths = const <String, String>{},
+    this.stickerPaths = const <String, String>{},
   });
 
   final EditorProject project;
@@ -90,6 +92,10 @@ class ExportRequest {
   /// One file per overlay keeps the text verbatim: quotes, colons, `%` and
   /// newlines all survive, which no amount of filtergraph escaping manages.
   final Map<String, String> overlayTextPaths;
+
+  /// Sticker id → cache file holding that sticker's PNG. The APK asset is
+  /// unpacked into the cache first, because FFmpeg opens files, not assets.
+  final Map<String, String> stickerPaths;
 }
 
 class PreviewRequest {
@@ -101,6 +107,7 @@ class PreviewRequest {
     this.height = 540,
     this.fontPath,
     this.overlayTextPaths = const <String, String>{},
+    this.stickerPaths = const <String, String>{},
   });
 
   final EditorProject project;
@@ -118,6 +125,9 @@ class PreviewRequest {
 
   /// See [ExportRequest.overlayTextPaths].
   final Map<String, String> overlayTextPaths;
+
+  /// See [ExportRequest.stickerPaths].
+  final Map<String, String> stickerPaths;
 }
 
 /// Turns an [EditorProject] into FFmpeg arguments.
@@ -170,6 +180,28 @@ class FfmpegCommandBuilder {
       args.addAll(<String>['-i', cue.path]);
     }
 
+    // ---- Sticker inputs -----------------------------------------------------
+    // Each sticker is one still image, looped for the length of the film so the
+    // overlay stream outlives its own window, and bounded by `-t` so an endless
+    // loop can never make the muxer wait for the picture to end.
+    final int stickerBase = sfxBase + request.sfx.length;
+    for (final StickerOverlay sticker in project.stickers) {
+      final String path = request.stickerPaths[sticker.id] ?? '';
+      if (path.isEmpty) {
+        throw ArgumentError(
+          'Sticker ${sticker.id} has no local image: ${sticker.asset}',
+        );
+      }
+      args.addAll(<String>[
+        '-loop',
+        '1',
+        '-t',
+        _num(project.durationSeconds),
+        '-i',
+        path,
+      ]);
+    }
+
     // ---- Picture ------------------------------------------------------------
     final ExportSettings export = project.export;
     final double transition = project.transitionDuration.inMilliseconds / 1000;
@@ -207,11 +239,20 @@ class FfmpegCommandBuilder {
     filters.addAll(
       _overlayChain(
         input: 'vbase',
-        output: 'vout',
+        output: 'vtext',
         overlays: project.visibleOverlays,
         fontPath: request.fontPath,
         textPaths: request.overlayTextPaths,
         frameHeight: export.height,
+      ),
+    );
+    filters.addAll(
+      _stickerChain(
+        input: 'vtext',
+        output: 'vout',
+        stickers: project.stickers,
+        stickerPaths: request.stickerPaths,
+        inputBase: stickerBase,
       ),
     );
 
@@ -379,6 +420,24 @@ class FfmpegCommandBuilder {
       ]);
     }
 
+    final int stickerBase = project.clips.length;
+    for (final StickerOverlay sticker in project.stickers) {
+      final String path = request.stickerPaths[sticker.id] ?? '';
+      if (path.isEmpty) {
+        throw ArgumentError(
+          'Sticker ${sticker.id} has no local image: ${sticker.asset}',
+        );
+      }
+      args.addAll(<String>[
+        '-loop',
+        '1',
+        '-t',
+        _num(request.maxSeconds.toDouble()),
+        '-i',
+        path,
+      ]);
+    }
+
     final double transition = project.transitionDuration.inMilliseconds / 1000;
     final List<String> filters = <String>[];
 
@@ -410,11 +469,20 @@ class FfmpegCommandBuilder {
     filters.addAll(
       _overlayChain(
         input: 'vbase',
-        output: 'vout',
+        output: 'vtext',
         overlays: project.visibleOverlays,
         fontPath: request.fontPath,
         textPaths: request.overlayTextPaths,
         frameHeight: request.height,
+      ),
+    );
+    filters.addAll(
+      _stickerChain(
+        input: 'vtext',
+        output: 'vout',
+        stickers: project.stickers,
+        stickerPaths: request.stickerPaths,
+        inputBase: stickerBase,
       ),
     );
 
@@ -669,6 +737,60 @@ class FfmpegCommandBuilder {
         '${overlay.outline ? ':borderw=$border:bordercolor=0x000000' : ''}'
         ":enable='between(t,${_num(overlay.start.inMilliseconds / 1000)}"
         ",${_num(overlay.end.inMilliseconds / 1000)})'";
+  }
+
+  /// Sticker layers, drawn above the text in the order the user added them.
+  ///
+  /// Each sticker is its own image input, so the size has to come from the
+  /// frame, not from the file: `scale2ref` scales the sticker against the
+  /// picture that carries it, `ref_w` being that picture's width. That keeps one
+  /// filtergraph honest for both the 540p preview and a 1080p export, and it is
+  /// the same fraction-of-width rule the monitor draws with.
+  List<String> _stickerChain({
+    required String input,
+    required String output,
+    required List<StickerOverlay> stickers,
+    required Map<String, String> stickerPaths,
+    required int inputBase,
+  }) {
+    if (stickers.isEmpty) {
+      return <String>['[$input]null[$output]'];
+    }
+
+    final List<String> filters = <String>[];
+    String current = input;
+    for (int i = 0; i < stickers.length; i++) {
+      final StickerOverlay sticker = stickers[i];
+      final String path = stickerPaths[sticker.id] ?? '';
+      if (path.isEmpty) {
+        throw ArgumentError(
+          'No image for sticker ${sticker.id}; every sticker needs an entry in '
+          'ExportRequest.stickerPaths',
+        );
+      }
+      final String scaled = 'sk$i';
+      final String reference = 'skr$i';
+      final String next = i == stickers.length - 1 ? output : 'st$i';
+
+      filters.add(
+        '[${inputBase + i}:v]format=rgba[raw$i];'
+        '[raw$i][$current]scale2ref'
+        '=w=ref_w*${_num(sticker.scaleRatio)}:h=ow*ih/iw'
+        '[$scaled][$reference]',
+      );
+      filters.add(
+        '[$reference][$scaled]overlay'
+        '=x=max(0\\,min(main_w-overlay_w\\,main_w*${_num(sticker.x)}'
+        '-overlay_w/2))'
+        ':y=max(0\\,min(main_h-overlay_h\\,main_h*${_num(sticker.y)}'
+        '-overlay_h/2))'
+        ":enable='between(t,${_num(sticker.start.inMilliseconds / 1000)}"
+        ",${_num(sticker.end.inMilliseconds / 1000)})'"
+        '[$next]',
+      );
+      current = next;
+    }
+    return filters;
   }
 
   /// FFmpeg filter option values treat `:` and `\` as syntax, so a path with a

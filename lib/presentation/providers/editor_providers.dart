@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/video/video_render_service.dart';
 import '../../domain/entities/editor_project.dart';
+import '../../domain/entities/sticker_overlay.dart';
 import '../../domain/entities/template.dart';
 import '../../domain/entities/template_manifest.dart';
 import '../../domain/entities/text_overlay.dart';
@@ -184,6 +185,34 @@ class EditorProjectNotifier extends Notifier<EditorProject?> {
     final EditorProject? current = state;
     if (current == null) return;
     state = current.removeOverlay(overlayId);
+  }
+
+  void addSticker(StickerOverlay sticker) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    if (current.stickerById(sticker.id) != null) return;
+    state = current.addSticker(sticker);
+  }
+
+  /// Applies [change] to one sticker without the caller holding a stale copy —
+  /// the monitor's drag and pinch gestures use this on every frame.
+  void editSticker(
+    String stickerId,
+    StickerOverlay Function(StickerOverlay sticker) change,
+  ) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    final StickerOverlay? sticker = current.stickerById(stickerId);
+    if (sticker == null) return;
+    final EditorProject next = current.updateSticker(change(sticker));
+    if (identical(next, current)) return;
+    state = next;
+  }
+
+  void removeSticker(String stickerId) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    state = current.removeSticker(stickerId);
   }
 
   /// Drops overlays the user opened the sheet for and closed without typing in.

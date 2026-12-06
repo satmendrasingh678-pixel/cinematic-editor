@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import '../../domain/entities/editor_project.dart';
+import '../../domain/entities/sticker_overlay.dart';
 import '../../domain/entities/template_manifest.dart';
 import '../../domain/entities/text_overlay.dart';
 import '../../domain/entities/timeline_clip.dart';
@@ -142,6 +143,7 @@ class VideoRenderService {
     final List<SfxTrack> sfx = resolveSfx(project, assets);
     final String? fontPath = await _overlayFont(project);
     final Map<String, String> overlayTexts = await _overlayTexts(project);
+    final Map<String, String> stickers = await _stickerPaths(project);
 
     final FfmpegCommand command = _builder.buildExport(
       ExportRequest(
@@ -153,6 +155,7 @@ class VideoRenderService {
         sfx: sfx,
         fontPath: fontPath,
         overlayTextPaths: overlayTexts,
+        stickerPaths: stickers,
       ),
     );
 
@@ -175,6 +178,7 @@ class VideoRenderService {
     final Map<String, String> assets = await _resolveAssets(project);
     final String? fontPath = await _overlayFont(project);
     final Map<String, String> overlayTexts = await _overlayTexts(project);
+    final Map<String, String> stickers = await _stickerPaths(project);
 
     final FfmpegCommand command = _builder.buildPreview(
       PreviewRequest(
@@ -185,6 +189,7 @@ class VideoRenderService {
         height: request.height,
         fontPath: fontPath,
         overlayTextPaths: overlayTexts,
+        stickerPaths: stickers,
       ),
     );
 
@@ -318,6 +323,34 @@ class VideoRenderService {
           'Could not prepare the text overlay for rendering: $error',
         );
       }
+    }
+    return paths;
+  }
+
+  /// Unpacks every sticker actually used by the project and maps sticker id to
+  /// that cache file. Two stickers of the same art share one unpacked file.
+  Future<Map<String, String>> _stickerPaths(EditorProject project) async {
+    if (project.stickers.isEmpty) return const <String, String>{};
+
+    final Map<String, String> byAsset = <String, String>{};
+    final Map<String, String> paths = <String, String>{};
+    for (final StickerOverlay sticker in project.stickers) {
+      final String? existing = byAsset[sticker.asset];
+      if (existing != null) {
+        paths[sticker.id] = existing;
+        continue;
+      }
+      final String? unpacked = await _bridge.bundledAsset(sticker.asset);
+      if (unpacked == null) {
+        // Same rule as text: a sticker the user placed and saw on the monitor
+        // must not vanish from the file they share.
+        throw RenderException(
+          'Sticker art is missing from this build (${sticker.asset}). '
+          'Nothing was exported.',
+        );
+      }
+      byAsset[sticker.asset] = unpacked;
+      paths[sticker.id] = unpacked;
     }
     return paths;
   }

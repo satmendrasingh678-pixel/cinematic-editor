@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'template.dart';
 import 'template_manifest.dart';
+import 'sticker_overlay.dart';
 import 'text_overlay.dart';
 import 'timeline_clip.dart';
 
@@ -105,6 +106,7 @@ class EditorProject {
     this.musicEnabled = true,
     this.export = ExportSettings.hd1080p60,
     this.overlays = const <TextOverlay>[],
+    this.stickers = const <StickerOverlay>[],
   });
 
   final String id;
@@ -118,6 +120,13 @@ class EditorProject {
   /// filtered out of both the monitor and the filtergraph, so an overlay being
   /// typed into never flickers into the render.
   final List<TextOverlay> overlays;
+
+  /// Sticker layers burned over the picture, drawn above the text.
+  ///
+  /// Separate from [overlays] rather than a variant of it: a sticker is an
+  /// image input in the filtergraph, text is a `drawtext` option group, and
+  /// mixing them in one list would make the builder branch on type for no gain.
+  final List<StickerOverlay> stickers;
 
   /// Text burned in by the template's title rule. Empty = no title card.
   final String titleText;
@@ -198,6 +207,7 @@ class EditorProject {
     bool? musicEnabled,
     ExportSettings? export,
     List<TextOverlay>? overlays,
+    List<StickerOverlay>? stickers,
   }) {
     return EditorProject(
       id: id,
@@ -208,6 +218,7 @@ class EditorProject {
       musicEnabled: musicEnabled ?? this.musicEnabled,
       export: export ?? this.export,
       overlays: overlays ?? this.overlays,
+      stickers: stickers ?? this.stickers,
     );
   }
 
@@ -243,6 +254,38 @@ class EditorProject {
 
   EditorProject removeOverlay(String overlayId) => copyWith(
         overlays: overlays.where((TextOverlay o) => o.id != overlayId).toList(),
+      );
+
+  /// Stickers on screen at [position], oldest first so the newest sits on top.
+  List<StickerOverlay> stickersAt(Duration position) => stickers
+      .where((StickerOverlay s) => s.visibleAt(position))
+      .toList();
+
+  StickerOverlay? stickerById(String id) {
+    for (final StickerOverlay sticker in stickers) {
+      if (sticker.id == id) return sticker;
+    }
+    return null;
+  }
+
+  EditorProject addSticker(StickerOverlay sticker) =>
+      copyWith(stickers: <StickerOverlay>[...stickers, sticker]);
+
+  /// Replaces the sticker with the same id, keeping document identity when the
+  /// id is unknown.
+  EditorProject updateSticker(StickerOverlay sticker) {
+    if (stickerById(sticker.id) == null) return this;
+    return copyWith(
+      stickers: stickers
+          .map((StickerOverlay item) =>
+              item.id == sticker.id ? sticker : item)
+          .toList(),
+    );
+  }
+
+  EditorProject removeSticker(String stickerId) => copyWith(
+        stickers:
+            stickers.where((StickerOverlay s) => s.id != stickerId).toList(),
       );
 
   /// Splits the clip under the playhead. Returns the same project when the cut

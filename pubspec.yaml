@@ -45,6 +45,7 @@ flutter:
 
   assets:
     - assets/luts/
+    - assets/stickers/
 
   fonts:
     # Variable fonts: weight is applied with FontVariation in theme.dart.

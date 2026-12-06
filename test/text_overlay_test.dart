@@ -233,7 +233,10 @@ void main() {
 
       expect(graph, isNot(contains('drawtext')));
       expect(graph, contains('format=yuv420p[vbase]'));
-      expect(graph, contains('[vbase]null[vout]'));
+      // The picture passes through the text stage untouched and still ends on
+      // the label the encode step maps.
+      expect(graph, contains('[vbase]null[vtext]'));
+      expect(graph.trimRight(), endsWith('[vout]'));
     });
 
     test('text without a font is an error, never a silent drop', () {
