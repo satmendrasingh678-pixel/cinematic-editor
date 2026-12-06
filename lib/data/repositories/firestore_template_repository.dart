@@ -21,18 +21,27 @@ class FirestoreTemplateRepository implements TemplateRepository {
 
   @override
   Stream<List<Template>> watchTemplates({TemplateCategory? category}) {
+    // No orderBy: Firestore silently omits documents that lack the ordered
+    // field, so a seeded document without `order` would never reach the feed.
+    // Ordering happens below instead, where a missing field is just a default.
     Query<Map<String, dynamic>> query =
-        _firestore.collection(FirestorePaths.templates).orderBy('order');
+        _firestore.collection(FirestorePaths.templates);
 
     if (category != null) {
       query = query.where('category', isEqualTo: category.slug);
     }
 
     return query.snapshots().map(
-          (QuerySnapshot<Map<String, dynamic>> snap) => snap.docs
-              .map(TemplateDto.fromDoc)
-              .map((TemplateDto dto) => dto.value)
-              .toList(growable: false),
+          (QuerySnapshot<Map<String, dynamic>> snap) {
+            final List<Template> templates = snap.docs
+                .map(TemplateDto.fromDoc)
+                .map((TemplateDto dto) => dto.value)
+                .toList();
+            templates.sort(
+              (Template a, Template b) => a.order.compareTo(b.order),
+            );
+            return List<Template>.unmodifiable(templates);
+          },
         );
   }
 

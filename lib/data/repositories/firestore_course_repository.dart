@@ -11,15 +11,20 @@ class FirestoreCourseRepository implements CourseRepository {
 
   @override
   Stream<List<Course>> watchCourses() {
+    // No orderBy: Firestore silently omits documents that lack the ordered
+    // field, so a seeded document without `order` would never reach the list.
     return _firestore
         .collection(FirestorePaths.courses)
-        .orderBy('order')
         .snapshots()
         .map(
-          (QuerySnapshot<Map<String, dynamic>> snap) => snap.docs
-              .map(CourseDto.fromDoc)
-              .map((CourseDto dto) => dto.value)
-              .toList(growable: false),
+          (QuerySnapshot<Map<String, dynamic>> snap) {
+            final List<Course> courses = snap.docs
+                .map(CourseDto.fromDoc)
+                .map((CourseDto dto) => dto.value)
+                .toList();
+            courses.sort((Course a, Course b) => a.order.compareTo(b.order));
+            return List<Course>.unmodifiable(courses);
+          },
         );
   }
 

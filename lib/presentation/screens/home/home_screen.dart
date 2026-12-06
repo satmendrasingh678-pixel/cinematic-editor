@@ -7,7 +7,6 @@ import '../../../domain/entities/course.dart';
 import '../../../domain/entities/template.dart';
 import '../../providers/content_providers.dart';
 import '../../widgets/template_card.dart';
-import 'package:go_router/go_router.dart';
 
 /// Home: pick a look, or learn the craft.
 ///
@@ -420,4 +419,3 @@ class _Notice extends StatelessWidget {
     );
   }
 }
-String? _asText(Object? value) => value is String ? value : null;
