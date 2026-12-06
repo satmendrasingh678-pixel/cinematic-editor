@@ -1,58 +1,69 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/firebase/firebase_bootstrap.dart';
-import '../../data/repositories/firestore_course_repository.dart';
-import '../../data/repositories/firestore_template_repository.dart';
-import '../../domain/entities/course.dart';
-import '../../domain/entities/template.dart';
-import '../../domain/entities/template_manifest.dart';
-import '../../domain/repositories/course_repository.dart';
-import '../../domain/repositories/template_repository.dart';
+import '../../data/models/course.dart';
+import '../../data/models/template.dart';
 
-/// Firebase startup result, overridden in `main()` once bootstrap completes.
-final firebaseStatusProvider = Provider<FirebaseBootstrapResult>(
-  (Ref ref) => throw StateError('firebaseStatusProvider must be overridden'),
-);
+// Firestore silently drops every document that lacks the field a query orders
+// by, so orderBy('createdAt') returns an empty list while the seeded documents
+// have no createdAt. These providers read the collections unordered and sort
+// newest-first on the client instead.
 
-final firestoreProvider =
-    Provider<FirebaseFirestore>((Ref ref) => FirebaseFirestore.instance);
+/// Milliseconds for a createdAt stored as Timestamp, DateTime, int or ISO string.
+int? _createdAtMillis(Map<String, dynamic> data) {
+  final value = data['createdAt'];
+  if (value is Timestamp) return value.millisecondsSinceEpoch;
+  if (value is DateTime) return value.millisecondsSinceEpoch;
+  if (value is int) return value;
+  if (value is String) return DateTime.tryParse(value)?.millisecondsSinceEpoch;
+  return null;
+}
 
-final firebaseStorageProvider =
-    Provider<FirebaseStorage>((Ref ref) => FirebaseStorage.instance);
+/// Newest first; documents without a usable createdAt sink to the bottom.
+int _compareByCreatedAt(
+  QueryDocumentSnapshot<Map<String, dynamic>> a,
+  QueryDocumentSnapshot<Map<String, dynamic>> b,
+) {
+  final aMillis = _createdAtMillis(a.data());
+  final bMillis = _createdAtMillis(b.data());
+  if (aMillis == null && bMillis == null) return 0;
+  if (aMillis == null) return 1;
+  if (bMillis == null) return -1;
+  return bMillis.compareTo(aMillis);
+}
 
-final templateRepositoryProvider = Provider<TemplateRepository>(
-  (Ref ref) => FirestoreTemplateRepository(
-    ref.watch(firestoreProvider),
-    ref.watch(firebaseStorageProvider),
-  ),
-);
+List<QueryDocumentSnapshot<Map<String, dynamic>>> _sortedDocs(
+  QuerySnapshot<Map<String, dynamic>> snapshot,
+) {
+  return snapshot.docs.toList()..sort(_compareByCreatedAt);
+}
 
-final courseRepositoryProvider = Provider<CourseRepository>(
-  (Ref ref) => FirestoreCourseRepository(ref.watch(firestoreProvider)),
-);
+final templatesProvider = StreamProvider<List<Template>>((ref) {
+  return FirebaseFirestore.instance
+      .collection('templates')
+      .snapshots()
+      .map((snapshot) => _sortedDocs(snapshot).map(Template.fromDoc).toList());
+});
 
-/// Live template feed — the Templates rail and the Home screen both watch this,
-/// so Firestore is read once and shared.
-final templatesProvider = StreamProvider<List<Template>>(
-  (Ref ref) => ref.watch(templateRepositoryProvider).watchTemplates(),
-);
+final coursesProvider = StreamProvider<List<Course>>((ref) {
+  return FirebaseFirestore.instance
+      .collection('courses')
+      .snapshots()
+      .map((snapshot) => _sortedDocs(snapshot).map(Course.fromDoc).toList());
+});
 
-final coursesProvider = StreamProvider<List<Course>>(
-  (Ref ref) => ref.watch(courseRepositoryProvider).watchCourses(),
-);
+final templateByIdProvider = StreamProvider.family<Template?, String>((ref, id) {
+  return FirebaseFirestore.instance
+      .collection('templates')
+      .doc(id)
+      .snapshots()
+      .map((doc) => doc.exists ? Template.fromDoc(doc) : null);
+});
 
-/// Lessons of one course, keyed by course id.
-final lessonsProvider = StreamProvider.family<List<Lesson>, String>(
-  (Ref ref, String courseId) =>
-      ref.watch(courseRepositoryProvider).watchLessons(courseId),
-);
-
-/// Parsed manifest of a template, keyed by the template itself so the caller
-/// does not need a second lookup by id.
-final templateManifestProvider =
-    FutureProvider.family<TemplateManifest, Template>(
-  (Ref ref, Template template) =>
-      ref.watch(templateRepositoryProvider).loadManifest(template),
-);
+final courseByIdProvider = StreamProvider.family<Course?, String>((ref, id) {
+  return FirebaseFirestore.instance
+      .collection('courses')
+      .doc(id)
+      .snapshots()
+      .map((doc) => doc.exists ? Course.fromDoc(doc) : null);
+});
