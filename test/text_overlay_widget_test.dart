@@ -178,6 +178,38 @@ void main() {
     expect(clamped.visibleAt(const Duration(seconds: 2)), isTrue);
   });
 
+  testWidgets('dragging the text on the video repositions it', (
+    WidgetTester tester,
+  ) async {
+    await _openEditor(tester);
+    await tester.tap(find.text('Text'));
+    await tester.pump();
+    await _closeSheet(tester);
+    await tester.enterText(find.byType(TextField), 'DRAG ME');
+    await tester.pump();
+
+    await tester.tap(find.text('Done'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    final TextOverlay before = _currentOverlay(tester)!;
+    expect(before.x, 0.5);
+
+    // Right and up: the drag is a gesture on the caption itself.
+    final Finder caption = find
+        .ancestor(
+          of: find.text('DRAG ME').first,
+          matching: find.byType(GestureDetector),
+        )
+        .first;
+    await tester.drag(caption, const Offset(40, -30));
+    await tester.pump();
+
+    final TextOverlay after = _currentOverlay(tester)!;
+    expect(after.x, greaterThan(0.5));
+    expect(after.y, lessThan(before.y));
+  });
+
   testWidgets('an overlay with no text is pruned when the sheet closes', (
     WidgetTester tester,
   ) async {
