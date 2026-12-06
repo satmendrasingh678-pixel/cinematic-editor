@@ -10,6 +10,7 @@ import 'package:ffmpeg_kit_flutter_new_full/return_code.dart';
 import 'package:ffmpeg_kit_flutter_new_full/stream_information.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 
 import '../video/ffmpeg_command_builder.dart';
@@ -130,6 +131,13 @@ class _IoRenderBridge implements RenderBridge {
           continue;
         }
 
+        // A LUT shipped inside the APK (`assets/luts/*.cube`) needs no bucket
+        // and no download, so grading works on a project without Storage.
+        if (await _unpackBundled(relative, localPath)) {
+          resolved[relative] = localPath;
+          continue;
+        }
+
         final String remote = '$folder/$relative';
         final Directory parent = local.parent;
         if (!await parent.exists()) await parent.create(recursive: true);
@@ -144,6 +152,26 @@ class _IoRenderBridge implements RenderBridge {
       }
     }
     return resolved;
+  }
+
+  /// Copies an asset that ships inside the APK to the cache folder. Returns
+  /// false when nothing is bundled under that path, which is the normal case
+  /// for media that only lives in Storage.
+  Future<bool> _unpackBundled(String relative, String localPath) async {
+    try {
+      final ByteData data = await rootBundle.load('assets/$relative');
+      final File local = File(localPath);
+      if (!await local.parent.exists()) {
+        await local.parent.create(recursive: true);
+      }
+      await local.writeAsBytes(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        flush: true,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 }
 

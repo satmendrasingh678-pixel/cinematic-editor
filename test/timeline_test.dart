@@ -1,9 +1,11 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:cinematic_editor/domain/entities/editor_project.dart';
 import 'package:cinematic_editor/domain/entities/template.dart';
 import 'package:cinematic_editor/domain/entities/template_manifest.dart';
 import 'package:cinematic_editor/domain/entities/timeline_clip.dart';
+import 'package:cinematic_editor/presentation/providers/editor_providers.dart';
 
 TimelineClip _clip(String id, {double seconds = 2, double speed = 1}) =>
     TimelineClip(
@@ -197,6 +199,56 @@ void main() {
       final ExportSettings settings = ExportSettings.fromPreset(preset);
       expect(settings.fps, 24);
       expect(settings.label, '1080p24');
+    });
+  });
+
+  group('adding gallery clips in the editor', () {
+    test('appends up to the template limit and reports what landed', () {
+      final ProviderContainer container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final EditorProjectNotifier editor =
+          container.read(editorProjectProvider.notifier);
+      final EditorProject seeded = _project(<TimelineClip>[_clip('a')]);
+      editor.start(
+        template: seeded.template,
+        manifest: seeded.manifest,
+        clips: seeded.clips,
+      );
+
+      final List<TimelineClip> added = editor.addClips(<TimelineClip>[
+        _clip('b'),
+        _clip('c'),
+        _clip('d'),
+        _clip('e'),
+        _clip('f'),
+        _clip('g'),
+      ]);
+
+      // maxClips is 5 and one clip is already on the timeline.
+      expect(added.map((TimelineClip c) => c.id), <String>['b', 'c', 'd', 'e']);
+      expect(container.read(editorProjectProvider)!.clips.length, 5);
+
+      // A full timeline refuses more instead of silently dropping them.
+      expect(editor.addClips(<TimelineClip>[_clip('h')]), isEmpty);
+      expect(container.read(editorProjectProvider)!.clips.length, 5);
+    });
+
+    test('adding nothing keeps the timeline as it was', () {
+      final ProviderContainer container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final EditorProjectNotifier editor =
+          container.read(editorProjectProvider.notifier);
+      final EditorProject seeded = _project(<TimelineClip>[_clip('a')]);
+      editor.start(
+        template: seeded.template,
+        manifest: seeded.manifest,
+        clips: seeded.clips,
+      );
+
+      expect(editor.addClips(const <TimelineClip>[]), isEmpty);
+      expect(container.read(editorProjectProvider)!.clips.single.id, 'a');
     });
   });
 }

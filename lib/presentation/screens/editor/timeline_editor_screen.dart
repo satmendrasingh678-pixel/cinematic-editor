@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/theme.dart';
@@ -49,12 +50,18 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
   static const double _minPps = 14;
   static const double _maxPps = 220;
 
+  /// Used when a picked file cannot be probed: an 8-second block still splits
+  /// and trims, where a zero-length clip would be unselectable.
+  static const Duration _fallbackClipLength = Duration(seconds: 8);
+
   Duration _playhead = Duration.zero;
   double _pixelsPerSecond = 48;
   String? _selectedClipId;
   String? _monitorOverride;
   RenderTask? _previewTask;
   bool _preparingPreview = false;
+  final ImagePicker _picker = ImagePicker();
+  bool _addingClips = false;
 
   VideoRenderService get _service => ref.read(videoRenderServiceProvider);
   EditorProjectNotifier get _editor =>
@@ -131,6 +138,58 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
     }
     setState(() => _selectedClipId = null);
     _toast('Clip split');
+  }
+
+  /// Adds gallery clips after the last block. The template's own limit decides
+  /// how many fit, so this can be pressed repeatedly on a 5-clip template
+  /// without overrunning it.
+  Future<void> _addClips() async {
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null || _addingClips) return;
+
+    final int room = project.manifest.clips.max - project.clips.length;
+    if (room <= 0) {
+      _toast('This template takes ${project.manifest.clips.max} clips');
+      return;
+    }
+
+    setState(() => _addingClips = true);
+    try {
+      final List<XFile> files = await _picker.pickMultiVideo(limit: room);
+      if (files.isEmpty || !mounted) return;
+
+      final List<TimelineClip> picked = <TimelineClip>[];
+      for (final XFile file in files.take(room)) {
+        final Duration? length = await _service.durationOf(file.path);
+        picked.add(
+          TimelineClip(
+            id: 'import_${DateTime.now().microsecondsSinceEpoch}'
+                '_${picked.length}',
+            sourcePath: file.path,
+            sourceStart: Duration.zero,
+            sourceEnd: length ?? _fallbackClipLength,
+            label: 'Clip ${project.clips.length + picked.length + 1}',
+          ),
+        );
+      }
+
+      final List<TimelineClip> added = _editor.addClips(picked);
+      if (!mounted) return;
+      if (added.isEmpty) {
+        _toast('This template takes ${project.manifest.clips.max} clips');
+        return;
+      }
+
+      setState(() {
+        _selectedClipId = added.first.id;
+        _monitorOverride = null;
+      });
+      _toast(added.length == 1 ? 'Clip added' : '${added.length} clips added');
+    } catch (error) {
+      if (mounted) _toast('Could not read the selected clips: $error');
+    } finally {
+      if (mounted) setState(() => _addingClips = false);
+    }
   }
 
   /// Cycles 1x → 0.5x → 1.5x → 2x → 1x. A menu would be more precise; the
@@ -353,6 +412,7 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
             ),
             _Toolbar(
               project: project,
+              onAdd: _addClips,
               onSplit: _split,
               onSpeed: _cycleSpeed,
               onRotate: _rotate,
@@ -639,6 +699,7 @@ class _TimelineViewport extends StatelessWidget {
 class _Toolbar extends StatelessWidget {
   const _Toolbar({
     required this.project,
+    required this.onAdd,
     required this.onSplit,
     required this.onSpeed,
     required this.onRotate,
@@ -650,6 +711,7 @@ class _Toolbar extends StatelessWidget {
   });
 
   final EditorProject project;
+  final VoidCallback onAdd;
   final VoidCallback onSplit;
   final VoidCallback onSpeed;
   final VoidCallback onRotate;
@@ -679,6 +741,7 @@ class _Toolbar extends StatelessWidget {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: <Widget>[
+                  _Tool(icon: Icons.add_photo_alternate_outlined, label: 'Add', onTap: onAdd),
                   _Tool(icon: Icons.content_cut_rounded, label: 'Split', onTap: onSplit),
                   _Tool(icon: Icons.speed_rounded, label: 'Speed', onTap: onSpeed),
                   _Tool(icon: Icons.rotate_right_rounded, label: 'Rotate', onTap: onRotate),

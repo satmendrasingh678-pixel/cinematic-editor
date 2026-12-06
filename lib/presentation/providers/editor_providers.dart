@@ -99,6 +99,26 @@ class EditorProjectNotifier extends Notifier<EditorProject?> {
     state = current.removeClip(clipId);
   }
 
+  /// Appends gallery imports, capped at the template's own limit
+  /// (`manifest.clips.max`) so a 3-clip template cannot quietly grow to 40.
+  /// Returns the clips that were actually added.
+  List<TimelineClip> addClips(List<TimelineClip> clips) {
+    final EditorProject? current = state;
+    if (current == null || clips.isEmpty) return const <TimelineClip>[];
+
+    final int room = current.manifest.clips.max - current.clips.length;
+    if (room <= 0) return const <TimelineClip>[];
+
+    final List<TimelineClip> added =
+        List<TimelineClip>.unmodifiable(clips.take(room));
+    state = current.copyWith(
+      clips: List<TimelineClip>.unmodifiable(
+        <TimelineClip>[...current.clips, ...added],
+      ),
+    );
+    return added;
+  }
+
   void move(String clipId, int delta) {
     final EditorProject? current = state;
     if (current == null) return;
