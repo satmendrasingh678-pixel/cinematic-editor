@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import '../../domain/entities/editor_project.dart';
 import '../../domain/entities/template_manifest.dart';
+import '../../domain/entities/text_overlay.dart';
 import '../../domain/entities/timeline_clip.dart';
 import '../platform/render_bridge.dart';
 import 'ffmpeg_command_builder.dart';
@@ -94,6 +95,13 @@ class VideoRenderService {
   final RenderBridge _bridge;
   final FfmpegCommandBuilder _builder;
 
+  /// The font that overlays are drawn with. It is bundled under `fonts:` in
+  /// pubspec, so `rootBundle` can reach it; FFmpeg needs the unpacked copy.
+  static const String overlayFontAsset = 'fonts/Inter.ttf';
+
+  String? _overlayFontPath;
+  bool _overlayFontResolved = false;
+
   /// False on web/desktop: the UI shows "rendering is phone-only" instead of a
   /// button that cannot work.
   bool get isSupported => _bridge.isAvailable;
@@ -132,6 +140,8 @@ class VideoRenderService {
 
     final String outputPath = request.outputPath;
     final List<SfxTrack> sfx = resolveSfx(project, assets);
+    final String? fontPath = await _overlayFont(project);
+    final Map<String, String> overlayTexts = await _overlayTexts(project);
 
     final FfmpegCommand command = _builder.buildExport(
       ExportRequest(
@@ -141,6 +151,8 @@ class VideoRenderService {
         assetPaths: assets,
         clipHasAudio: hasAudio,
         sfx: sfx,
+        fontPath: fontPath,
+        overlayTextPaths: overlayTexts,
       ),
     );
 
@@ -161,6 +173,8 @@ class VideoRenderService {
   }) async {
     final EditorProject project = request.project;
     final Map<String, String> assets = await _resolveAssets(project);
+    final String? fontPath = await _overlayFont(project);
+    final Map<String, String> overlayTexts = await _overlayTexts(project);
 
     final FfmpegCommand command = _builder.buildPreview(
       PreviewRequest(
@@ -169,6 +183,8 @@ class VideoRenderService {
         assetPaths: assets,
         maxSeconds: request.maxSeconds,
         height: request.height,
+        fontPath: fontPath,
+        overlayTextPaths: overlayTexts,
       ),
     );
 
@@ -273,6 +289,52 @@ class VideoRenderService {
       manifestPath: project.template.manifestPath,
       relativePaths: relative,
     );
+  }
+
+  /// The .ttf `drawtext` renders overlays with, unpacked once per app run.
+  ///
+  /// Resolved only when the project has text: a project without overlays must
+  /// not pay for a file copy, and must still export on a build where the font
+  /// asset is missing.
+  /// One cache file per overlay, holding its text exactly as typed.
+  ///
+  /// `drawtext`'s `textfile` option is the only way to get a quote, a colon or a
+  /// `%` into a burned-in caption intact — inline `text=` needs escaping at two
+  /// parser levels and silently drops characters.
+  Future<Map<String, String>> _overlayTexts(EditorProject project) async {
+    final List<TextOverlay> overlays = project.visibleOverlays;
+    if (overlays.isEmpty) return const <String, String>{};
+
+    final Map<String, String> paths = <String, String>{};
+    for (final TextOverlay overlay in overlays) {
+      try {
+        paths[overlay.id] = await _bridge.writeCacheFile(
+          'text_${overlay.id}',
+          '.txt',
+          overlay.text,
+        );
+      } catch (error) {
+        throw RenderException(
+          'Could not prepare the text overlay for rendering: $error',
+        );
+      }
+    }
+    return paths;
+  }
+
+  Future<String?> _overlayFont(EditorProject project) async {    if (project.visibleOverlays.isEmpty) return null;
+    if (_overlayFontResolved) return _overlayFontPath;
+    _overlayFontResolved = true;
+    _overlayFontPath = await _bridge.bundledAsset(overlayFontAsset);
+    if (_overlayFontPath == null) {
+      // Silently dropping the text would be the worst outcome: the user typed
+      // it, saw it on the monitor, and it is missing from the file they share.
+      throw const RenderException(
+        'Text needs the bundled Inter font, which is missing from this build. '
+        'Nothing was exported.',
+      );
+    }
+    return _overlayFontPath;
   }
 
   RenderTask _run({

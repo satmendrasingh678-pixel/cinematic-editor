@@ -73,5 +73,25 @@ abstract class RenderBridge {
 
   /// Writable cache path for a derived file (proxy, preview, thumbnail).
   Future<String> cachePath(String key, String extension);
+
+  /// Unpacks an asset that ships inside the app (a LUT under `assets/luts`, the
+  /// bundled `.ttf`) into the cache and returns its local path.
+  ///
+  /// Null when nothing is bundled under [relativePath] — the caller decides
+  /// whether that is a degradation (no LUT) or an error (no font to draw text
+  /// with). FFmpeg needs a real file path; `rootBundle` keys are not readable
+  /// by it.
+  Future<String?> bundledAsset(String relativePath);
+
+  /// Writes [contents] to a cache file and returns its path.
+  ///
+  /// Used for overlay text, which is handed to `drawtext` as `textfile=`: user
+  /// text must reach the render verbatim, and every attempt to escape quotes,
+  /// colons and percent signs inside a filtergraph eventually mangles it.
+  Future<String> writeCacheFile(
+    String key,
+    String extension,
+    String contents,
+  );
 }
 

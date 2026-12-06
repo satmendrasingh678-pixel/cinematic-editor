@@ -46,6 +46,17 @@ class _UnsupportedRenderBridge implements RenderBridge {
   }
 
   @override
+  Future<String?> bundledAsset(String relativePath) async => null;
+
+  @override
+  Future<String> writeCacheFile(
+    String key,
+    String extension,
+    String contents,
+  ) async =>
+      throw UnsupportedError('Video rendering needs an Android or iOS device');
+
+  @override
   Future<Map<String, String>> fetchTemplateAssets({
     required String manifestPath,
     required List<String> relativePaths,

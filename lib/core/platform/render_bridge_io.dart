@@ -104,6 +104,31 @@ class _IoRenderBridge implements RenderBridge {
   }
 
   @override
+  Future<String?> bundledAsset(String relativePath) async {
+    if (relativePath.isEmpty) return null;
+    try {
+      final String localPath = await cachePath('asset_$relativePath', '');
+      if (await isUsableFile(localPath)) return localPath;
+      final bool unpacked = await _unpackBundled(relativePath, localPath);
+      return unpacked ? localPath : null;
+    } catch (error) {
+      debugPrint('Bundled asset unavailable ($relativePath): $error');
+      return null;
+    }
+  }
+
+  @override
+  Future<String> writeCacheFile(
+    String key,
+    String extension,
+    String contents,
+  ) async {
+    final String path = await cachePath(key, extension);
+    await File(path).writeAsString(contents, flush: true);
+    return path;
+  }
+
+  @override
   Future<Map<String, String>> fetchTemplateAssets({
     required String manifestPath,
     required List<String> relativePaths,

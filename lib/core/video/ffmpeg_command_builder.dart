@@ -1,5 +1,6 @@
 import '../../domain/entities/editor_project.dart';
 import '../../domain/entities/template_manifest.dart';
+import '../../domain/entities/text_overlay.dart';
 import '../../domain/entities/timeline_clip.dart';
 
 /// A fully resolved FFmpeg invocation.
@@ -56,6 +57,8 @@ class ExportRequest {
     this.assetPaths = const <String, String>{},
     this.clipHasAudio = const <bool>[],
     this.sfx = const <SfxTrack>[],
+    this.fontPath,
+    this.overlayTextPaths = const <String, String>{},
   });
 
   final EditorProject project;
@@ -76,6 +79,17 @@ class ExportRequest {
 
   /// Pre-resolved sound-effect cues.
   final List<SfxTrack> sfx;
+
+  /// Local path of the bundled .ttf that `drawtext` renders overlays with.
+  /// Null means no font was unpacked, so text overlays cannot be burned in —
+  /// [FfmpegCommandBuilder.buildExport] says so instead of silently dropping
+  /// the user's text.
+  final String? fontPath;
+
+  /// Overlay id → cache file holding that overlay's text, used as `textfile=`.
+  /// One file per overlay keeps the text verbatim: quotes, colons, `%` and
+  /// newlines all survive, which no amount of filtergraph escaping manages.
+  final Map<String, String> overlayTextPaths;
 }
 
 class PreviewRequest {
@@ -85,6 +99,8 @@ class PreviewRequest {
     this.assetPaths = const <String, String>{},
     this.maxSeconds = 3,
     this.height = 540,
+    this.fontPath,
+    this.overlayTextPaths = const <String, String>{},
   });
 
   final EditorProject project;
@@ -96,6 +112,12 @@ class PreviewRequest {
 
   /// Proxy height; width follows the source aspect ratio.
   final int height;
+
+  /// See [ExportRequest.fontPath].
+  final String? fontPath;
+
+  /// See [ExportRequest.overlayTextPaths].
+  final Map<String, String> overlayTextPaths;
 }
 
 /// Turns an [EditorProject] into FFmpeg arguments.
@@ -181,7 +203,17 @@ class FfmpegCommandBuilder {
       combined = offset + project.clips[i].seconds;
     }
     // yuv420p for the encoder: some hardware encoders reject 4:4:4.
-    filters.add('[$videoLabel]format=yuv420p[vout]');
+    filters.add('[$videoLabel]format=yuv420p[vbase]');
+    filters.addAll(
+      _overlayChain(
+        input: 'vbase',
+        output: 'vout',
+        overlays: project.visibleOverlays,
+        fontPath: request.fontPath,
+        textPaths: request.overlayTextPaths,
+        frameHeight: export.height,
+      ),
+    );
 
     // ---- Sound --------------------------------------------------------------
     final List<String> dialogue = <String>[];
@@ -374,7 +406,17 @@ class FfmpegCommandBuilder {
       videoLabel = 'x$i';
       combined = offset + project.clips[i].seconds;
     }
-    filters.add('[$videoLabel]format=yuv420p[vout]');
+    filters.add('[$videoLabel]format=yuv420p[vbase]');
+    filters.addAll(
+      _overlayChain(
+        input: 'vbase',
+        output: 'vout',
+        overlays: project.visibleOverlays,
+        fontPath: request.fontPath,
+        textPaths: request.overlayTextPaths,
+        frameHeight: request.height,
+      ),
+    );
 
     final double limit = project.durationSeconds
         .clamp(0.1, request.maxSeconds.toDouble())
@@ -548,6 +590,85 @@ class FfmpegCommandBuilder {
     final String? local = assetPaths[relative];
     if (local == null || local.isEmpty) return null;
     return local;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Text overlays
+  // ---------------------------------------------------------------------------
+
+  /// Chains one `drawtext` per overlay after the picture is fully assembled.
+  ///
+  /// Overlays are burned in last, on the finished frame, which is what the
+  /// monitor shows: text does not slide with a clip, it sits still on the film.
+  /// With no overlays the chain is a single `null` pass, so the command stays
+  /// exactly what it was before overlays existed.
+  List<String> _overlayChain({
+    required String input,
+    required String output,
+    required List<TextOverlay> overlays,
+    required String? fontPath,
+    required Map<String, String> textPaths,
+    required int frameHeight,
+  }) {
+    if (overlays.isEmpty) {
+      return <String>['[$input]null[$output]'];
+    }
+    if (fontPath == null || fontPath.isEmpty) {
+      throw ArgumentError(
+        'Text overlays need a font file; ExportRequest.fontPath was empty',
+      );
+    }
+
+    final List<String> filters = <String>[];
+    String current = input;
+    for (int i = 0; i < overlays.length; i++) {
+      final TextOverlay overlay = overlays[i];
+      final String? textPath = textPaths[overlay.id];
+      if (textPath == null || textPath.isEmpty) {
+        throw ArgumentError(
+          'No text file for overlay ${overlay.id}; every overlay needs an '
+          'entry in ExportRequest.overlayTextPaths',
+        );
+      }
+      final String next = i == overlays.length - 1 ? output : 'tx$i';
+      filters.add(
+        '[$current]${_drawtext(overlay, textPath, fontPath, frameHeight)}'
+        '[$next]',
+      );
+      current = next;
+    }
+    return filters;
+  }
+
+  /// One `drawtext` filter, in the same geometry the monitor draws.
+  ///
+  /// The x/y expressions are wrapped in `max/min` so a line dragged to the edge
+  /// stops at the frame instead of half-leaving it; the commas inside those
+  /// expressions are escaped because `,` separates filters in a graph.
+  String _drawtext(
+    TextOverlay overlay,
+    String textPath,
+    String fontPath,
+    int frameHeight,
+  ) {
+    final int fontSize =
+        (frameHeight * overlay.sizeRatio).round().clamp(8, frameHeight);
+    final int border = fontSize ~/ 16 < 2 ? 2 : fontSize ~/ 16;
+    final String position =
+        'x=max(0\\,min(w-text_w\\,w*${_num(overlay.x)}-text_w/2))'
+        ':y=max(0\\,min(h-text_h\\,h*${_num(overlay.y)}-text_h/2))';
+
+    return 'drawtext=fontfile=${_escapeFilterPath(fontPath)}'
+        ':textfile=${_escapeFilterPath(textPath)}'
+        // Expansion off: a title containing `%{pts}` must render those
+        // characters, not evaluate them.
+        ':expansion=none'
+        ':fontcolor=${overlay.ffmpegColor}'
+        ':fontsize=$fontSize'
+        ':$position'
+        '${overlay.outline ? ':borderw=$border:bordercolor=0x000000' : ''}'
+        ":enable='between(t,${_num(overlay.start.inMilliseconds / 1000)}"
+        ",${_num(overlay.end.inMilliseconds / 1000)})'";
   }
 
   /// FFmpeg filter option values treat `:` and `\` as syntax, so a path with a

@@ -4,6 +4,7 @@ import '../../core/video/video_render_service.dart';
 import '../../domain/entities/editor_project.dart';
 import '../../domain/entities/template.dart';
 import '../../domain/entities/template_manifest.dart';
+import '../../domain/entities/text_overlay.dart';
 import '../../domain/entities/timeline_clip.dart';
 import 'content_providers.dart';
 
@@ -141,6 +142,59 @@ class EditorProjectNotifier extends Notifier<EditorProject?> {
     final EditorProject? current = state;
     if (current == null) return;
     state = current.copyWith(export: export);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Text overlays
+  // ---------------------------------------------------------------------------
+
+  /// Adds [overlay] on top of every existing layer. The id must be unique:
+  /// callers mint it from the clock, the same way clip ids are minted.
+  void addOverlay(TextOverlay overlay) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    if (current.overlayById(overlay.id) != null) return;
+    state = current.addOverlay(overlay);
+  }
+
+  /// Replaces an existing overlay wholesale — text, colour, size, position and
+  /// timing all arrive as one immutable value.
+  void updateOverlay(TextOverlay overlay) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    final EditorProject next = current.updateOverlay(overlay);
+    if (identical(next, current)) return;
+    state = next;
+  }
+
+  /// Applies [change] to one overlay without the caller having to hold a stale
+  /// copy of it — the monitor's drag gesture uses this on every frame.
+  void editOverlay(
+    String overlayId,
+    TextOverlay Function(TextOverlay overlay) change,
+  ) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    final TextOverlay? overlay = current.overlayById(overlayId);
+    if (overlay == null) return;
+    updateOverlay(change(overlay));
+  }
+
+  void removeOverlay(String overlayId) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    state = current.removeOverlay(overlayId);
+  }
+
+  /// Drops overlays the user opened the sheet for and closed without typing in.
+  void pruneBlankOverlays() {
+    final EditorProject? current = state;
+    if (current == null) return;
+    if (current.overlays.every((TextOverlay o) => !o.isBlank)) return;
+    state = current.copyWith(
+      overlays:
+          current.overlays.where((TextOverlay o) => !o.isBlank).toList(),
+    );
   }
 
   void clear() => state = null;

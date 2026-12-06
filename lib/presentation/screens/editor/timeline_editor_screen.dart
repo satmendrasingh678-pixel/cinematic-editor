@@ -11,6 +11,7 @@ import '../../../core/video/video_render_service.dart';
 import '../../../domain/entities/editor_project.dart';
 import '../../../domain/entities/template.dart';
 import '../../../domain/entities/template_manifest.dart';
+import '../../../domain/entities/text_overlay.dart';
 import '../../../domain/entities/timeline_clip.dart';
 import '../../providers/editor_providers.dart';
 import '../../widgets/video_surface.dart';
@@ -57,6 +58,7 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
   Duration _playhead = Duration.zero;
   double _pixelsPerSecond = 48;
   String? _selectedClipId;
+  String? _selectedOverlayId;
   String? _monitorOverride;
   RenderTask? _previewTask;
   bool _preparingPreview = false;
@@ -251,6 +253,86 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
     );
   }
 
+  /// Opens the text editor for the selected overlay, or creates one at the
+  /// playhead.
+  ///
+  /// The overlay is written to the document as soon as the sheet opens, and
+  /// every control edits it in place, so the monitor behind the sheet is a live
+  /// preview rather than a preview of a value that has not been applied yet. A
+  /// sheet closed without typing leaves a blank overlay behind; it is pruned on
+  /// close and never reaches the render in the meantime.
+  Future<void> _textSheet() async {
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null || project.clips.isEmpty) {
+      return _toast('Add a clip first');
+    }
+
+    final TextOverlay? existing = _selectedOverlay(project);
+    final bool created = existing == null;
+
+    final TextOverlay overlay;
+    if (existing != null) {
+      overlay = existing;
+    } else {
+      final Duration start =
+          _playhead >= project.duration ? Duration.zero : _playhead;
+      final Duration wanted = start + const Duration(seconds: 3);
+      overlay = TextOverlay(
+        id: 'text_${DateTime.now().microsecondsSinceEpoch}',
+        text: '',
+        start: start,
+        end: wanted > project.duration ? project.duration : wanted,
+      );
+      _editor.addOverlay(overlay);
+    }
+
+    final String overlayId = overlay.id;
+    setState(() {
+      _selectedOverlayId = overlayId;
+      // Park the playhead inside the overlay's window: text drawn outside its
+      // own time range would be invisible while the user edits it.
+      if (!overlay.visibleAt(_playhead)) {
+        _playhead = overlay.start;
+      }
+      _monitorOverride = null;
+    });
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.large)),
+      ),
+      builder: (BuildContext context) => _TextSheet(
+        overlayId: overlayId,
+        projectLimit: project.duration,
+      ),
+    );
+
+    if (!mounted) return;
+    _editor.pruneBlankOverlays();
+    final EditorProject? after = ref.read(editorProjectProvider);
+    if (created && after?.overlayById(overlayId) == null) {
+      setState(() => _selectedOverlayId = null);
+    }
+  }
+
+  TextOverlay? _selectedOverlay(EditorProject project) {
+    final String? id = _selectedOverlayId;
+    if (id == null) return null;
+    return project.overlayById(id);
+  }
+
+  /// Dragging on the monitor moves the selected text by a fraction of the frame,
+  /// so a 1080p export and a 540p preview agree on where the text sits.
+  void _moveOverlay(String overlayId, double dx, double dy) {
+    _editor.editOverlay(
+      overlayId,
+      (TextOverlay overlay) => overlay.movedTo(overlay.x + dx, overlay.y + dy),
+    );
+  }
+
   Future<void> _titleDialog() async {
     final EditorProject? project = ref.read(editorProjectProvider);
     if (project == null) return;
@@ -384,6 +466,10 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
               project: project,
               playhead: _playhead,
               overridePath: _monitorOverride,
+              selectedOverlayId: _selectedOverlayId,
+              onSelectOverlay: (String id) =>
+                  setState(() => _selectedOverlayId = id),
+              onMoveOverlay: _moveOverlay,
             ),
             const SizedBox(height: AppSpace.sm),
             _TransportBar(
@@ -418,6 +504,7 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
               onRotate: _rotate,
               onTrim: _trimSheet,
               onDelete: _delete,
+              onText: _textSheet,
               onTitle: _titleDialog,
               onMusic: () {
                 _editor.toggleMusic();
@@ -509,15 +596,22 @@ class _Monitor extends StatelessWidget {
     required this.project,
     required this.playhead,
     required this.overridePath,
+    required this.selectedOverlayId,
+    required this.onSelectOverlay,
+    required this.onMoveOverlay,
   });
 
   final EditorProject project;
   final Duration playhead;
   final String? overridePath;
+  final String? selectedOverlayId;
+  final ValueChanged<String> onSelectOverlay;
+  final void Function(String id, double dx, double dy) onMoveOverlay;
 
   @override
   Widget build(BuildContext context) {
     final (int index, Duration offset)? hit = project.locate(playhead);
+    final List<TextOverlay> overlays = project.overlaysAt(playhead);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg),
@@ -527,28 +621,147 @@ class _Monitor extends StatelessWidget {
           borderRadius: AppRadius.largeAll,
           child: ColoredBox(
             color: AppColors.surface,
-            child: overridePath != null
-                ? LocalVideoSurface(
-                    path: overridePath!,
-                    loop: true,
-                    muted: true,
-                    fit: BoxFit.cover,
-                  )
-                : hit == null
-                    ? Center(
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                final double width = constraints.maxWidth;
+                final double height = constraints.maxHeight;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    if (overridePath != null)
+                      LocalVideoSurface(
+                        path: overridePath!,
+                        loop: true,
+                        muted: true,
+                        fit: BoxFit.cover,
+                      )
+                    else if (hit == null)
+                      Center(
                         child: Text('No clip here', style: AppType.body14Muted),
                       )
-                    : LocalVideoSurface(
+                    else
+                      LocalVideoSurface(
                         // The source file, not the proxy: the monitor is the
                         // only place the user judges the real grade.
                         path: project.clips[hit.$1].sourcePath,
-                        seekTo:
-                            project.clips[hit.$1].sourceTimeFor(hit.$2),
+                        seekTo: project.clips[hit.$1].sourceTimeFor(hit.$2),
                         autoplay: false,
                         muted: false,
                         fit: BoxFit.cover,
                       ),
+                    // Drawn from the same fractions the export burns them in
+                    // at, so what is dragged here is what lands in the file.
+                    for (final TextOverlay overlay in overlays)
+                      CustomSingleChildLayout(
+                        delegate: _CentredAt(
+                          Offset(overlay.x * width, overlay.y * height),
+                        ),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => onSelectOverlay(overlay.id),
+                          onPanUpdate: (DragUpdateDetails details) =>
+                              onMoveOverlay(
+                            overlay.id,
+                            details.delta.dx / width,
+                            details.delta.dy / height,
+                          ),
+                          child: _OverlayText(
+                            overlay: overlay,
+                            fontSize: height * overlay.sizeRatio,
+                            selected: overlay.id == selectedOverlayId,
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Puts a child's centre on [anchor] and lets it size itself up to the frame.
+///
+/// [Positioned] cannot do this: with only `left` set, the child is constrained
+/// to the space between the anchor and the right edge, so text anchored near an
+/// edge would wrap early.
+class _CentredAt extends SingleChildLayoutDelegate {
+  const _CentredAt(this.anchor);
+
+  final Offset anchor;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) =>
+      anchor - Offset(childSize.width / 2, childSize.height / 2);
+
+  @override
+  bool shouldRelayout(_CentredAt oldDelegate) => oldDelegate.anchor != anchor;
+}
+
+/// One text layer on the monitor. The stroke is drawn as a second copy of the
+/// same text, matching `drawtext`'s `borderw` so the preview and the export
+/// agree on how heavy the outline is.
+class _OverlayText extends StatelessWidget {
+  const _OverlayText({
+    required this.overlay,
+    required this.fontSize,
+    required this.selected,
+  });
+
+  final TextOverlay overlay;
+  final double fontSize;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final TextStyle fill = TextStyle(
+      fontFamily: 'Inter',
+      fontSize: fontSize,
+      height: 1.12,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -fontSize * 0.02,
+      color: Color(overlay.color),
+    );
+    final TextStyle stroke = TextStyle(
+      fontFamily: 'Inter',
+      fontSize: fontSize,
+      height: 1.12,
+      fontWeight: FontWeight.w700,
+      letterSpacing: -fontSize * 0.02,
+      foreground: Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = fontSize * 0.09
+        ..strokeJoin = StrokeJoin.round
+        ..color = const Color(0xFF000000),
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        border: Border.all(
+          color: selected ? AppColors.accent : const Color(0x00000000),
+          width: 1.5,
+        ),
+        borderRadius: AppRadius.smallAll,
+      ),
+      // Fidelity: the user's system font size must not resize text that is
+      // burned in at a fixed fraction of the frame.
+      child: MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.noScaling),
+        child: Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            if (overlay.outline)
+              Text(overlay.text, textAlign: TextAlign.center, style: stroke),
+            Text(overlay.text, textAlign: TextAlign.center, style: fill),
+          ],
         ),
       ),
     );
@@ -705,6 +918,7 @@ class _Toolbar extends StatelessWidget {
     required this.onRotate,
     required this.onTrim,
     required this.onDelete,
+    required this.onText,
     required this.onTitle,
     required this.onMusic,
     required this.onExport,
@@ -717,6 +931,7 @@ class _Toolbar extends StatelessWidget {
   final VoidCallback onRotate;
   final VoidCallback onTrim;
   final VoidCallback onDelete;
+  final VoidCallback onText;
   final VoidCallback onTitle;
   final VoidCallback onMusic;
   final VoidCallback onExport;
@@ -742,6 +957,14 @@ class _Toolbar extends StatelessWidget {
               child: Row(
                 children: <Widget>[
                   _Tool(icon: Icons.add_photo_alternate_outlined, label: 'Add', onTap: onAdd),
+                  // Second, not seventh: text is the tool people reach for
+                  // most, and it must not sit behind a horizontal scroll.
+                  _Tool(
+                    icon: Icons.text_fields_rounded,
+                    label: 'Text',
+                    onTap: onText,
+                    active: project.overlays.isNotEmpty,
+                  ),
                   _Tool(icon: Icons.content_cut_rounded, label: 'Split', onTap: onSplit),
                   _Tool(icon: Icons.speed_rounded, label: 'Speed', onTap: onSpeed),
                   _Tool(icon: Icons.rotate_right_rounded, label: 'Rotate', onTap: onRotate),
@@ -916,6 +1139,354 @@ class _TrimSheet extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Bottom sheet for one text layer: wording, colour, size and how long it stays
+/// on screen.
+///
+/// Edits go straight to the document, so the monitor above the sheet updates as
+/// the user types and the export can never disagree with what was previewed.
+class _TextSheet extends ConsumerStatefulWidget {
+  const _TextSheet({required this.overlayId, required this.projectLimit});
+
+  final String overlayId;
+  final Duration projectLimit;
+
+  @override
+  ConsumerState<_TextSheet> createState() => _TextSheetState();
+}
+
+class _TextSheetState extends ConsumerState<_TextSheet> {
+  /// White, brand gold, then the four accents that stay legible over footage.
+  /// Every one of them is a token: no ad-hoc hex in the sheet.
+  static const List<Color> _palette = <Color>[
+    Color(0xFFFFFFFF),
+    AppColors.accent,
+    AppColors.danger,
+    AppColors.success,
+    AppColors.muted,
+    AppColors.border,
+  ];
+
+  static const List<(String, double)> _sizes = <(String, double)>[
+    ('S', 0.06),
+    ('M', 0.085),
+    ('L', 0.12),
+  ];
+
+  static const List<int> _durations = <int>[2, 3, 5];
+
+  late final TextEditingController _controller;
+  late final FocusNode _focus;
+
+  @override
+  void initState() {
+    super.initState();
+    final TextOverlay? overlay =
+        ref.read(editorProjectProvider)?.overlayById(widget.overlayId);
+    _controller = TextEditingController(text: overlay?.text ?? '');
+    _focus = FocusNode();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _edit(TextOverlay Function(TextOverlay overlay) change) {
+    ref
+        .read(editorProjectProvider.notifier)
+        .editOverlay(widget.overlayId, change);
+  }
+
+  /// End of the overlay when the user picks a [seconds] length, clamped to the
+  /// film so a long overlay never runs past the last frame.
+  Duration _endFor(Duration start, int seconds) {
+    final Duration wanted = start + Duration(seconds: seconds);
+    if (wanted > widget.projectLimit) return widget.projectLimit;
+    if (wanted - start < TextOverlay.minDuration) {
+      return start + TextOverlay.minDuration;
+    }
+    return wanted;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final TextOverlay? overlay = ref
+        .watch(editorProjectProvider)
+        ?.overlayById(widget.overlayId);
+
+    // Deleted from the sheet itself; the route below is already popping.
+    if (overlay == null) {
+      return const SizedBox(height: 0, width: double.infinity);
+    }
+
+    final double keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final int seconds = overlay.duration.inMilliseconds ~/ 1000;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: keyboard),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpace.lg,
+            AppSpace.md,
+            AppSpace.lg,
+            AppSpace.lg,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text('Text overlay', style: AppType.title17),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.onAccent,
+                      backgroundColor: AppColors.accent,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpace.lg,
+                        vertical: AppSpace.sm,
+                      ),
+                      shape: const RoundedRectangleBorder(
+                        borderRadius: AppRadius.smallAll,
+                      ),
+                    ),
+                    child: const Text('Done'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpace.md),
+              TextField(
+                controller: _controller,
+                focusNode: _focus,
+                autofocus: true,
+                maxLength: 60,
+                textInputAction: TextInputAction.done,
+                style: AppType.body16,
+                cursorColor: AppColors.accent,
+                onSubmitted: (_) => _focus.unfocus(),
+                onChanged: (String value) =>
+                    _edit((TextOverlay o) => o.copyWith(text: value)),
+                decoration: InputDecoration(
+                  hintText: 'Type your text',
+                  hintStyle: AppType.body16.copyWith(color: AppColors.muted),
+                  counterStyle:
+                      AppType.label12.copyWith(color: AppColors.muted),
+                  filled: true,
+                  fillColor: AppColors.surfaceRaised,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: AppSpace.md,
+                    vertical: AppSpace.md,
+                  ),
+                  border: const OutlineInputBorder(
+                    borderRadius: AppRadius.smallAll,
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              _Label('COLOUR'),
+              const SizedBox(height: AppSpace.xs),
+              Wrap(
+                spacing: AppSpace.xs,
+                children: <Widget>[
+                  for (final Color colour in _palette)
+                    _Swatch(
+                      colour: colour,
+                      selected: overlay.color == colour.toARGB32(),
+                      onTap: () => _edit(
+                        (TextOverlay o) =>
+                            o.copyWith(color: colour.toARGB32()),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppSpace.md),
+              _Label('SIZE'),
+              const SizedBox(height: AppSpace.xs),
+              Wrap(
+                spacing: AppSpace.xs,
+                children: <Widget>[
+                  for (final (String label, double ratio) in _sizes)
+                    _Pill(
+                      label: label,
+                      selected: (overlay.sizeRatio - ratio).abs() < 0.001,
+                      onTap: () => _edit(
+                        (TextOverlay o) => o.copyWith(sizeRatio: ratio),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppSpace.md),
+              _Label('ON SCREEN'),
+              const SizedBox(height: AppSpace.xs),
+              Wrap(
+                spacing: AppSpace.xs,
+                children: <Widget>[
+                  for (final int length in _durations)
+                    _Pill(
+                      label: '${length}s',
+                      selected: seconds == length,
+                      onTap: () => _edit(
+                        (TextOverlay o) => o.copyWith(
+                          end: _endFor(o.start, length),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppSpace.md),
+              Row(
+                children: <Widget>[
+                  const Icon(
+                    Icons.open_with_rounded,
+                    size: 16,
+                    color: AppColors.muted,
+                  ),
+                  const SizedBox(width: AppSpace.xs),
+                  Expanded(
+                    child: Text(
+                      'Drag the text on the video to place it.',
+                      style: AppType.body14Muted,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpace.md),
+              TextButton.icon(
+                onPressed: () {
+                  ref
+                      .read(editorProjectProvider.notifier)
+                      .removeOverlay(widget.overlayId);
+                  Navigator.of(context).pop();
+                },
+                icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                label: const Text('Delete this text'),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.danger,
+                  minimumSize: const Size(0, 44),
+                  padding: EdgeInsets.zero,
+                  alignment: Alignment.centerLeft,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Label extends StatelessWidget {
+  const _Label(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(
+        text,
+        style: AppType.label12.copyWith(
+          color: AppColors.muted,
+          letterSpacing: 1.1,
+        ),
+      );
+}
+
+class _Swatch extends StatelessWidget {
+  const _Swatch({
+    required this.colour,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final Color colour;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: 'Text colour',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                color: colour,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected ? AppColors.accent : AppColors.border,
+                  width: selected ? 2.5 : 1,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Pill extends StatelessWidget {
+  const _Pill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 52),
+          height: 44,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.accent.withValues(alpha: 0.16)
+                : AppColors.surfaceRaised,
+            borderRadius: AppRadius.smallAll,
+            border: Border.all(
+              color: selected ? AppColors.accent : AppColors.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: AppType.body14.copyWith(
+              color: selected ? AppColors.accent : AppColors.text,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+        ),
       ),
     );
   }

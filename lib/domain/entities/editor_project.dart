@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'template.dart';
 import 'template_manifest.dart';
+import 'text_overlay.dart';
 import 'timeline_clip.dart';
 
 /// Export target. Kept separate from [ExportPreset] (which is what the template
@@ -103,12 +104,20 @@ class EditorProject {
     this.titleText = '',
     this.musicEnabled = true,
     this.export = ExportSettings.hd1080p60,
+    this.overlays = const <TextOverlay>[],
   });
 
   final String id;
   final Template template;
   final TemplateManifest manifest;
   final List<TimelineClip> clips;
+
+  /// Text layers burned over the picture, in draw order (last on top).
+  ///
+  /// Blank overlays are kept in the document while the sheet is open and
+  /// filtered out of both the monitor and the filtergraph, so an overlay being
+  /// typed into never flickers into the render.
+  final List<TextOverlay> overlays;
 
   /// Text burned in by the template's title rule. Empty = no title card.
   final String titleText;
@@ -188,6 +197,7 @@ class EditorProject {
     String? titleText,
     bool? musicEnabled,
     ExportSettings? export,
+    List<TextOverlay>? overlays,
   }) {
     return EditorProject(
       id: id,
@@ -197,8 +207,43 @@ class EditorProject {
       titleText: titleText ?? this.titleText,
       musicEnabled: musicEnabled ?? this.musicEnabled,
       export: export ?? this.export,
+      overlays: overlays ?? this.overlays,
     );
   }
+
+  /// Overlays that actually have text, in draw order. This is what the monitor
+  /// draws and what the export burns in.
+  List<TextOverlay> get visibleOverlays =>
+      overlays.where((TextOverlay o) => !o.isBlank).toList();
+
+  /// Overlays on screen at [position], oldest first so the newest sits on top.
+  List<TextOverlay> overlaysAt(Duration position) =>
+      visibleOverlays.where((TextOverlay o) => o.visibleAt(position)).toList();
+
+  TextOverlay? overlayById(String id) {
+    for (final TextOverlay overlay in overlays) {
+      if (overlay.id == id) return overlay;
+    }
+    return null;
+  }
+
+  EditorProject addOverlay(TextOverlay overlay) =>
+      copyWith(overlays: <TextOverlay>[...overlays, overlay]);
+
+  /// Replaces the overlay with the same id. Returns the same project when the
+  /// id is unknown, so callers can detect a no-op by identity.
+  EditorProject updateOverlay(TextOverlay overlay) {
+    if (overlayById(overlay.id) == null) return this;
+    return copyWith(
+      overlays: overlays
+          .map((TextOverlay item) => item.id == overlay.id ? overlay : item)
+          .toList(),
+    );
+  }
+
+  EditorProject removeOverlay(String overlayId) => copyWith(
+        overlays: overlays.where((TextOverlay o) => o.id != overlayId).toList(),
+      );
 
   /// Splits the clip under the playhead. Returns the same project when the cut
   /// would leave a sliver, so callers can compare identity to detect a no-op.
