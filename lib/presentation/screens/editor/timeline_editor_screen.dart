@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -9,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/theme/theme.dart';
 import '../../../core/video/ffmpeg_command_builder.dart';
 import '../../../core/video/video_render_service.dart';
+import '../../../domain/entities/audio_track.dart';
 import '../../../domain/entities/clip_transition.dart';
 import '../../../domain/entities/editor_project.dart';
 import '../../../domain/entities/look.dart';
@@ -20,6 +22,7 @@ import '../../../domain/entities/timeline_clip.dart';
 import '../../providers/editor_providers.dart';
 import '../../widgets/video_surface.dart';
 import 'widgets/export_sheet.dart';
+import 'widgets/audio_sheet.dart';
 import 'widgets/timeline_painter.dart';
 
 /// Everything the editor needs, handed over from the preview screen through
@@ -72,6 +75,10 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
   bool _preparingPreview = false;
   final ImagePicker _picker = ImagePicker();
   bool _addingClips = false;
+
+  /// Guards the audio picker: tapping "Add music" twice must not open two
+  /// file sheets, and the probe must finish before the layer is put down.
+  bool _pickingAudio = false;
 
   VideoRenderService get _service => ref.read(videoRenderServiceProvider);
   EditorProjectNotifier get _editor =>
@@ -412,6 +419,84 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
   /// Opens the look sheet. The monitor keeps showing the ungraded film while the
   /// sheet is open — the real grade comes from the LUT, so it is shown by
   /// rendering rather than faked with a tint.
+  Future<void> _audioSheet() async {
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null || project.clips.isEmpty) {
+      _toast('Add a clip first');
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.large)),
+      ),
+      builder: (BuildContext context) => AudioSheet(
+        playhead: _playhead,
+        selectedClipId: _selectedClipId,
+        onAdd: _pickAudio,
+        onClose: () => Navigator.of(context).pop(),
+      ),
+    );
+  }
+
+  /// Opens the phone's file browser for an audio file and puts the layer down.
+  ///
+  /// The picker returns a local copy, so the export never depends on a content
+  /// URI that has gone stale. The length probe is best-effort: a file that
+  /// cannot be probed still plays, it only draws a shorter bar on the A1 lane.
+  Future<void> _pickAudio(AudioTrackKind kind) async {
+    if (_pickingAudio) return;
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null) return;
+
+    _pickingAudio = true;
+    try {
+      final PlatformFile? file = await FilePicker.pickFile(
+        type: FileType.audio,
+        dialogTitle: switch (kind) {
+          AudioTrackKind.music => 'Pick background music',
+          AudioTrackKind.voiceover => 'Pick a voiceover recording',
+          AudioTrackKind.sfx => 'Pick a sound effect',
+        },
+      );
+      if (file == null || file.path == null) return;
+
+      final Duration length =
+          await _service.durationOf(file.path!) ?? Duration.zero;
+
+      // Music starts at the top; a voiceover or effect belongs under the frame
+      // the user is looking at. A playhead parked on the last frame falls back
+      // to the top, where the layer can actually be heard.
+      Duration start = Duration.zero;
+      if (kind != AudioTrackKind.music && _playhead < project.duration) {
+        start = _playhead;
+      }
+
+      _editor.putAudioTrack(
+        AudioTrack(
+          id: 'audio_${kind.name}_${DateTime.now().microsecondsSinceEpoch}',
+          path: file.path!,
+          kind: kind,
+          start: start,
+          gain: kind.defaultGain,
+          length: length,
+          label: file.name,
+        ),
+      );
+      if (mounted) _toast('${kind.label} added');
+    } catch (error) {
+      if (mounted) {
+        _toast('Could not add ${kind.label.toLowerCase()}: $error');
+      }
+    } finally {
+      _pickingAudio = false;
+    }
+  }
+
+
   Future<void> _lookSheet() async {
     final EditorProject? project = ref.read(editorProjectProvider);
     if (project == null || project.clips.isEmpty) {
@@ -667,11 +752,7 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
               onSticker: _stickerSheet,
               onLook: _lookSheet,
               onTitle: _titleDialog,
-              onMusic: () {
-                _editor.toggleMusic();
-                final EditorProject? p = ref.read(editorProjectProvider);
-                _toast(p?.musicEnabled == true ? 'Music on' : 'Music off');
-              },
+              onAudio: _audioSheet,
               onExport: _export,
             ),
           ],
@@ -1105,12 +1186,17 @@ class _TimelineViewport extends StatelessWidget {
                 onTapDown: (TapDownDetails d) => onTap(d.localPosition.dx),
                 onHorizontalDragUpdate: (DragUpdateDetails d) =>
                     onSeek(d.localPosition.dx),
-                child: CustomPaint(
-                  painter: TimelinePainter(
-                    project: project,
-                    pixelsPerSecond: pixelsPerSecond,
-                    playhead: playhead,
-                    selectedClipId: selectedClipId,
+                child: Semantics(
+                  label: 'Timeline. ${project.clips.length} '
+                      '${project.clips.length == 1 ? 'clip' : 'clips'}. '
+                      '${project.audioTracks.isEmpty ? 'No audio layers.' : '${project.audioTracks.length} audio layers: ${project.audioTracks.map((AudioTrack t) => t.kind.label).toSet().join(', ')}.'}',
+                  child: CustomPaint(
+                    painter: TimelinePainter(
+                      project: project,
+                      pixelsPerSecond: pixelsPerSecond,
+                      playhead: playhead,
+                      selectedClipId: selectedClipId,
+                    ),
                   ),
                 ),
               ),
@@ -1135,7 +1221,7 @@ class _Toolbar extends StatelessWidget {
     required this.onSticker,
     required this.onLook,
     required this.onTitle,
-    required this.onMusic,
+    required this.onAudio,
     required this.onExport,
   });
 
@@ -1150,7 +1236,7 @@ class _Toolbar extends StatelessWidget {
   final VoidCallback onSticker;
   final VoidCallback onLook;
   final VoidCallback onTitle;
-  final VoidCallback onMusic;
+  final VoidCallback onAudio;
   final VoidCallback onExport;
 
   @override
@@ -1200,13 +1286,16 @@ class _Toolbar extends StatelessWidget {
                   _Tool(icon: Icons.tune_rounded, label: 'Trim', onTap: onTrim),
                   _Tool(icon: Icons.delete_outline_rounded, label: 'Delete', onTap: onDelete),
                   _Tool(icon: Icons.title_rounded, label: 'Title', onTap: onTitle),
+                  // Audio sits with the other look-and-sound tools, before the
+                  // edit commands: it is where a bed, a voiceover and the clip
+                  // level are all set, so it must not hide behind the scroll.
                   _Tool(
-                    icon: project.musicEnabled
-                        ? Icons.music_note_rounded
-                        : Icons.music_off_rounded,
-                    label: 'Music',
-                    onTap: onMusic,
-                    active: project.musicEnabled,
+                    icon: project.hasAudibleTracks
+                        ? Icons.graphic_eq_rounded
+                        : Icons.volume_up_outlined,
+                    label: 'Audio',
+                    onTap: onAudio,
+                    active: project.hasAudibleTracks || project.musicEnabled,
                   ),
                 ],
               ),

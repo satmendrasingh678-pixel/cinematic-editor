@@ -3,6 +3,11 @@
          declared here: everything the app shows (courses, templates, clip
          uploads, video playback) is fetched over the network. -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- In-app voiceover recording. The feature is optional, so a phone without
+         a microphone can still install and edit; the recorder reports the
+         missing permission instead of the app refusing to start. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <application
         android:label="Cinematic Editor"
         android:name="${applicationName}"

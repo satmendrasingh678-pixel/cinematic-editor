@@ -152,6 +152,15 @@ abstract final class AppType {
     height: 1.2,
     features: const <FontFeature>[FontFeature.tabularFigures()],
   );
+
+  /// The record timer: big enough to read at arm's length while speaking.
+  static final TextStyle numeric28 = _inter(
+    28,
+    600,
+    AppColors.text,
+    height: 1.1,
+    features: const <FontFeature>[FontFeature.tabularFigures()],
+  );
   static final TextStyle numeric11Muted = _inter(
     11,
     500,

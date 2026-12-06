@@ -6,6 +6,7 @@ import 'template.dart';
 import 'template_manifest.dart';
 import 'sticker_overlay.dart';
 import 'text_overlay.dart';
+import 'audio_track.dart';
 import 'timeline_clip.dart';
 
 /// Export target. Kept separate from [ExportPreset] (which is what the template
@@ -111,6 +112,7 @@ class EditorProject {
     this.stickers = const <StickerOverlay>[],
     this.look,
     this.transitions = const <ClipTransition>[],
+    this.audioTracks = const <AudioTrack>[],
   });
 
   final String id;
@@ -145,6 +147,13 @@ class EditorProject {
   /// Empty means every join uses the template's transition; a gap the user has
   /// touched appears here and wins for that join only.
   final List<ClipTransition> transitions;
+
+  /// Sound layers the user added over the clips: a music bed, voiceovers and
+  /// one-shot effects, each with its own start and level.
+  ///
+  /// Kept in one list rather than three fields because the mix is one chain:
+  /// the builder walks this list in order and the sheet groups it by kind.
+  final List<AudioTrack> audioTracks;
 
   /// Text burned in by the template's title rule. Empty = no title card.
   final String titleText;
@@ -279,6 +288,7 @@ class EditorProject {
     Look? look,
     bool clearLook = false,
     List<ClipTransition>? transitions,
+    List<AudioTrack>? audioTracks,
   }) {
     return EditorProject(
       id: id,
@@ -292,8 +302,67 @@ class EditorProject {
       stickers: stickers ?? this.stickers,
       look: clearLook ? null : (look ?? this.look),
       transitions: transitions ?? this.transitions,
+      audioTracks: audioTracks ?? this.audioTracks,
     );
   }
+
+  /// Audio layers of one kind, in the order they were added.
+  List<AudioTrack> audioTracksOf(AudioTrackKind kind) =>
+      audioTracks.where((AudioTrack t) => t.kind == kind).toList();
+
+  AudioTrack? audioTrackById(String id) {
+    for (final AudioTrack track in audioTracks) {
+      if (track.id == id) return track;
+    }
+    return null;
+  }
+
+  /// Appends a layer. A track with the same id replaces the existing one, so
+  /// adding after a duration probe updates rather than duplicates.
+  EditorProject addAudioTrack(AudioTrack track) => copyWith(
+        audioTracks: <AudioTrack>[
+          for (final AudioTrack existing in audioTracks)
+            if (existing.id != track.id) existing,
+          track,
+        ],
+      );
+
+  /// Replaces the layer with the same id. Returns this project when the id is
+  /// unknown, so a stale sheet cannot invent a track.
+  EditorProject updateAudioTrack(AudioTrack track) {
+    if (audioTrackById(track.id) == null) return this;
+    return copyWith(
+      audioTracks: <AudioTrack>[
+        for (final AudioTrack existing in audioTracks)
+          existing.id == track.id ? track : existing,
+      ],
+    );
+  }
+
+  EditorProject removeAudioTrack(String trackId) => copyWith(
+        audioTracks: <AudioTrack>[
+          for (final AudioTrack track in audioTracks)
+            if (track.id != trackId) track,
+        ],
+      );
+
+  /// Sets one clip's own level.
+  EditorProject withClipVolume(String clipId, double volume) {
+    if (clips.every((TimelineClip c) => c.id != clipId)) return this;
+    return copyWith(
+      clips: <TimelineClip>[
+        for (final TimelineClip clip in clips)
+          clip.id == clipId ? clip.withVolume(volume) : clip,
+      ],
+    );
+  }
+
+  /// Whether any layer will move the mix — used for the toolbar dot and to skip
+  /// an all-muted audio chain.
+  bool get hasAudibleTracks => audioTracks.any((AudioTrack t) => t.isAudible);
+
+  /// Original clip sound is on when at least one clip is not muted.
+  bool get hasOriginalSound => clips.any((TimelineClip c) => !c.isMuted);
 
   /// Sets the type and/or length of the join after clip [join].
   ///

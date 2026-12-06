@@ -18,8 +18,10 @@ class TimelineClip {
     this.speed = 1.0,
     this.rotationQuarterTurns = 0,
     this.label = '',
+    this.volume = 1.0,
   })  : assert(speed > 0, 'speed must be positive'),
-        assert(rotationQuarterTurns >= 0 && rotationQuarterTurns < 4);
+        assert(rotationQuarterTurns >= 0 && rotationQuarterTurns < 4),
+        assert(volume >= minVolume && volume <= maxVolume, 'volume is 0..2');
 
   /// Smallest window the UI allows. Below this a split produces a block the
   /// user cannot grab, and FFmpeg refuses zero-length input.
@@ -29,6 +31,11 @@ class TimelineClip {
   /// chain below supports the rest, but anything beyond 0.25–4.0 is unusable.
   static const double minSpeed = 0.25;
   static const double maxSpeed = 4.0;
+
+  /// Level of the clip's own sound. 1.0 is the file as recorded; below it the
+  /// clip steps back under music, above it a quiet take is brought up.
+  static const double minVolume = 0.0;
+  static const double maxVolume = 2.0;
 
   final String id;
 
@@ -49,6 +56,9 @@ class TimelineClip {
 
   /// Optional per-clip caption burned by the render engine.
   final String label;
+
+  /// Level of the clip's own sound, 0 (silent) to 2 (100% louder).
+  final double volume;
 
   /// Length of the source window, before [speed] is applied.
   Duration get sourceDuration => sourceEnd - sourceStart;
@@ -79,6 +89,7 @@ class TimelineClip {
     double? speed,
     int? rotationQuarterTurns,
     String? label,
+    double? volume,
   }) {
     return TimelineClip(
       id: id ?? this.id,
@@ -88,6 +99,7 @@ class TimelineClip {
       speed: speed ?? this.speed,
       rotationQuarterTurns: rotationQuarterTurns ?? this.rotationQuarterTurns,
       label: label ?? this.label,
+      volume: volume ?? this.volume,
     );
   }
 
@@ -127,6 +139,16 @@ class TimelineClip {
   /// Sets the playback rate, clamped to [minSpeed]..[maxSpeed].
   TimelineClip withSpeed(double value) =>
       copyWith(speed: value.clamp(minSpeed, maxSpeed).toDouble());
+
+  /// Sets this clip's own level, clamped to [minVolume]..[maxVolume].
+  TimelineClip withVolume(double value) => copyWith(
+        volume: value.isNaN
+            ? volume
+            : value.clamp(minVolume, maxVolume).toDouble(),
+      );
+
+  /// True when the user pulled this clip's sound to zero.
+  bool get isMuted => volume <= 0.001;
 
   TimelineClip rotateClockwise() =>
       copyWith(rotationQuarterTurns: (rotationQuarterTurns + 1) % 4);

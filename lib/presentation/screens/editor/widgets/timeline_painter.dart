@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../core/theme/theme.dart';
+import '../../../../domain/entities/audio_track.dart';
 import '../../../../domain/entities/editor_project.dart';
 import '../../../../domain/entities/template_manifest.dart';
 import '../../../../domain/entities/timeline_clip.dart';
@@ -63,7 +64,7 @@ class TimelinePainter extends CustomPainter {
       return;
     }
 
-    _paintClips(canvas, paint);
+    _paintClips(canvas, size, paint);
     _paintSfxMarkers(canvas, paint);
     _paintTitleLane(canvas, size, paint, totalSeconds);
     _paintPlayhead(canvas, size, paint);
@@ -133,7 +134,7 @@ class TimelinePainter extends CustomPainter {
     lane('T1', _titleLaneTop, titleLaneHeight);
   }
 
-  void _paintClips(Canvas canvas, Paint paint) {
+  void _paintClips(Canvas canvas, Size size, Paint paint) {
     final double top = _videoLaneTop;
     const double height = videoLaneHeight;
 
@@ -239,24 +240,74 @@ class TimelinePainter extends CustomPainter {
       }
     }
 
-    // Audio lane: the manifest says audio is always present for these looks;
-    // a flat bar is honest — we do not decode a waveform here.
-    final double audioLeft = 0;
-    final double audioWidth =
-        (project.durationSeconds * pixelsPerSecond).clamp(2, double.infinity);
-    paint.color = AppColors.success.withValues(alpha: 0.35);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        Rect.fromLTWH(
-          audioLeft,
-          _audioLaneTop + 4,
-          audioWidth,
-          audioLaneHeight - 8,
+    // Audio lane, bottom-up: the clips' own sound, the template bed, then every
+    // layer the user added. Heights are fixed so A1 stays the same lane, and a
+    // bar's alpha carries its level — the sheet is where levels are named.
+    final double laneBottom = _audioLaneTop + audioLaneHeight - 4;
+    double y = _audioLaneTop + 4;
+
+    void bar(double startSeconds, double seconds, double height, Color color) {
+      final double x = startSeconds * pixelsPerSecond;
+      final double w = (seconds * pixelsPerSecond).clamp(2, double.infinity);
+      if (x > size.width) return;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, y, math.min(w, size.width - x), height),
+          const Radius.circular(2),
         ),
-        const Radius.circular(4),
-      ),
-      paint,
-    );
+        paint..color = color,
+      );
+    }
+
+    // Original sound: a muted film still draws an outline, so "silent" reads as
+    // a choice rather than as missing audio.
+    if (project.clips.isNotEmpty) {
+      final double average = project.clips
+              .map((TimelineClip clip) => clip.volume)
+              .reduce((double a, double b) => a + b) /
+          project.clips.length;
+      paint
+        ..style = project.hasOriginalSound
+            ? PaintingStyle.fill
+            : PaintingStyle.stroke
+        ..strokeWidth = 1;
+      bar(
+        0,
+        project.durationSeconds,
+        6,
+        project.hasOriginalSound
+            ? AppColors.success
+                .withValues(alpha: (0.12 + 0.23 * (average / 2)).clamp(0.12, 0.35))
+            : AppColors.border,
+      );
+      paint.style = PaintingStyle.fill;
+    }
+    y += 8;
+
+    if (project.musicEnabled && project.manifest.music != null) {
+      bar(0, project.durationSeconds, 4,
+          AppColors.accent.withValues(alpha: 0.22));
+    }
+    y += 6;
+
+    for (final AudioTrack track in project.audioTracks) {
+      if (y + 4 > laneBottom) break;
+      final Duration length = track.lengthWithin(project.duration);
+      if (length <= Duration.zero) continue;
+      final Color tone = switch (track.kind) {
+        AudioTrackKind.music => AppColors.accent,
+        AudioTrackKind.voiceover => AppColors.success,
+        AudioTrackKind.sfx => AppColors.text,
+      };
+      bar(
+        track.start.inMilliseconds / 1000,
+        length.inMilliseconds / 1000,
+        4,
+        tone.withValues(alpha: track.isMuted ? 0.15 : 0.6),
+      );
+      y += 6;
+    }
+
   }
 
   /// Sound-effect cues as small diamonds on the audio lane.

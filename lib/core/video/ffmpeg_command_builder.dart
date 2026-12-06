@@ -1,3 +1,4 @@
+import '../../domain/entities/audio_track.dart';
 import '../../domain/entities/editor_project.dart';
 import '../../domain/entities/look.dart';
 import '../../domain/entities/sticker_overlay.dart';
@@ -203,6 +204,19 @@ class FfmpegCommandBuilder {
       ]);
     }
 
+    // ---- User audio layers --------------------------------------------------
+    // Added after the picture inputs so every index computed above stays put.
+    // A music bed loops for as long as the film needs it; a voiceover or an
+    // effect plays once, and the mix trims it to what the film has left.
+    final int userAudioBase = stickerBase + project.stickers.length;
+    for (final AudioTrack track in project.audioTracks) {
+      args.addAll(<String>[
+        if (track.kind.loops) ...<String>['-stream_loop', '-1'],
+        '-i',
+        track.path,
+      ]);
+    }
+
     // ---- Picture ------------------------------------------------------------
     final ExportSettings export = project.export;
     final List<String> filters = <String>[];
@@ -286,7 +300,8 @@ class FfmpegCommandBuilder {
           .join();
       filters.add(
         '[$i:a]asetpts=PTS-STARTPTS,atrim=0:${_seconds(clip.sourceDuration)}'
-        '$tempo[da$i]',
+        '$tempo${clip.volume == 1.0 ? '' : ',volume=${_num(clip.volume)}'}'
+        '[da$i]',
       );
       dialogue.add((label: 'da$i', clipIndex: i));
     }
@@ -369,6 +384,51 @@ class FfmpegCommandBuilder {
         'amix=inputs=${rest.length + 1}:duration=first:normalize=0[aout]',
       );
       audioLabel = 'aout';
+    }
+
+    // ---- User layers --------------------------------------------------------
+    // Everything audible lands in one final amix with the dialogue/SFX chain.
+    // A music bed is side-chain compressed against the clips' own sound, so the
+    // bed steps back under a line instead of burying it; a voiceover is not
+    // ducked, because it is the thing being heard. Muted layers, and layers that
+    // start after the last frame, are left out entirely.
+    final List<String> layerLabels = <String>[];
+    for (int i = 0; i < project.audioTracks.length; i++) {
+      final AudioTrack track = project.audioTracks[i];
+      if (!track.isAudible || track.start >= project.duration) continue;
+      final double startSeconds =
+          track.start.inMicroseconds / Duration.microsecondsPerSecond;
+      final double remaining =
+          (project.durationSeconds - startSeconds).clamp(0.01, double.infinity);
+      final String delay = track.startMillis > 0
+          ? ',adelay=${track.startMillis}|${track.startMillis}'
+          : '';
+      final int layer = layerLabels.length;
+      filters.add(
+        '[${userAudioBase + i}:a]atrim=0:${_num(remaining)},'
+        'asetpts=PTS-STARTPTS,volume=${_num(track.gain)}$delay[ut$layer]',
+      );
+      String label = 'ut$layer';
+      if (track.kind == AudioTrackKind.music && dialogueLabel != null) {
+        filters.add(
+          '[$label][$dialogueLabel]sidechaincompress=threshold=0.03:ratio=8'
+          ':attack=20:release=400[utd$layer]',
+        );
+        label = 'utd$layer';
+      }
+      layerLabels.add(label);
+    }
+    if (layerLabels.isNotEmpty) {
+      final String head =
+          audioLabel != null ? '[$audioLabel]' : '[${layerLabels.first}]';
+      final List<String> rest =
+          audioLabel != null ? layerLabels : layerLabels.sublist(1);
+      final String durationMode = audioLabel != null ? 'first' : 'longest';
+      filters.add(
+        '$head${rest.map((String l) => '[$l]').join()}'
+        'amix=inputs=${rest.length + 1}:duration=$durationMode:normalize=0[aumix]',
+      );
+      audioLabel = 'aumix';
     }
 
     args.addAll(<String>['-filter_complex', filters.join(';')]);

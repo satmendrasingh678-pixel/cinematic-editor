@@ -34,6 +34,8 @@ dependencies:
   # codecs, which is what a closed-source paid app needs. We encode with the
   # platform hardware encoders (h264_mediacodec / h264_videotoolbox).
   ffmpeg_kit_flutter_new_full: ^3.0.0
+  file_picker: ^13.4.1
+  record: ^7.2.0
 
 dev_dependencies:
   flutter_test:

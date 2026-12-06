@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/platform/voice_recorder.dart';
 import '../../core/video/video_render_service.dart';
+import '../../domain/entities/audio_track.dart';
 import '../../domain/entities/editor_project.dart';
 import '../../domain/entities/look.dart';
 import '../../domain/entities/sticker_overlay.dart';
@@ -138,6 +140,34 @@ class EditorProjectNotifier extends Notifier<EditorProject?> {
     final EditorProject? current = state;
     if (current == null) return;
     state = current.copyWith(musicEnabled: !current.musicEnabled);
+  }
+
+  /// Adds a sound layer, or replaces the layer with the same id.
+  void putAudioTrack(AudioTrack track) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    state = current.addAudioTrack(track);
+  }
+
+  void setAudioTrackGain(String trackId, double gain) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    final AudioTrack? track = current.audioTrackById(trackId);
+    if (track == null) return;
+    state = current.updateAudioTrack(track.withGain(gain));
+  }
+
+  void removeAudioTrack(String trackId) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    state = current.removeAudioTrack(trackId);
+  }
+
+  /// Level of one clip's own sound, 0..2.
+  void setClipVolume(String clipId, double volume) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    state = current.withClipVolume(clipId, volume);
   }
 
   void setExport(ExportSettings export) {
@@ -280,3 +310,12 @@ final NotifierProvider<EditorProjectNotifier, EditorProject?> editorProjectProvi
     NotifierProvider<EditorProjectNotifier, EditorProject?>(
   EditorProjectNotifier.new,
 );
+
+/// Microphone capture for the voiceover tool. Overridden with a fake in widget
+/// tests so no plugin is loaded; disposed with the provider.
+final Provider<VoiceRecorder> voiceRecorderProvider =
+    Provider<VoiceRecorder>((Ref ref) {
+  final VoiceRecorder recorder = createVoiceRecorder();
+  ref.onDispose(recorder.dispose);
+  return recorder;
+});
