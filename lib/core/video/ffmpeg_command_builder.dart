@@ -205,7 +205,6 @@ class FfmpegCommandBuilder {
 
     // ---- Picture ------------------------------------------------------------
     final ExportSettings export = project.export;
-    final double transition = project.transitionDuration.inMilliseconds / 1000;
     final List<String> filters = <String>[];
 
     for (int i = 0; i < project.clips.length; i++) {
@@ -221,16 +220,19 @@ class FfmpegCommandBuilder {
       ));
     }
 
-    // Chain the transitions. `offset` is the moment on the *combined* output
-    // where the fade starts: after k clips the output is already
-    // (sum - k*transition) long, so the next fade begins `transition` earlier.
+    // Chain the transitions, each join with its own type and length. `offset`
+    // is the moment on the *combined* output where that join's fade starts:
+    // after k joins the output is already (sum - overlaps) long, so the next
+    // fade begins its own overlap earlier.
     String videoLabel = 'v0';
     double combined = project.clips.first.seconds;
     for (int i = 1; i < project.clips.length; i++) {
-      final double offset = combined - transition;
+      final double gap = _joinSeconds(project, i - 1);
+      final double offset = combined - gap;
       filters.add(
-        '[$videoLabel][v$i]xfade=transition=${project.manifest.transition.type}'
-        ':duration=${_num(transition)}:offset=${_num(offset)}[x$i]',
+        '[$videoLabel][v$i]xfade=transition='
+        '${project.transitionTypeAtJoin(i - 1)}'
+        ':duration=${_num(gap)}:offset=${_num(offset)}[x$i]',
       );
       videoLabel = 'x$i';
       combined = offset + project.clips[i].seconds;
@@ -266,7 +268,11 @@ class FfmpegCommandBuilder {
     );
 
     // ---- Sound --------------------------------------------------------------
-    final List<String> dialogue = <String>[];
+    // Keep each label next to the clip it came from: a clip with no audio is
+    // skipped, and the two audio clips either side of it still have to crossfade
+    // by the sum of the gaps in between.
+    final List<({String label, int clipIndex})> dialogue =
+        <({String label, int clipIndex})>[];
     for (int i = 0; i < project.clips.length; i++) {
       final bool hasAudio =
           i < request.clipHasAudio.length && request.clipHasAudio[i];
@@ -282,20 +288,26 @@ class FfmpegCommandBuilder {
         '[$i:a]asetpts=PTS-STARTPTS,atrim=0:${_seconds(clip.sourceDuration)}'
         '$tempo[da$i]',
       );
-      dialogue.add('da$i');
+      dialogue.add((label: 'da$i', clipIndex: i));
     }
 
     String? dialogueLabel;
     if (dialogue.length == 1) {
-      dialogueLabel = dialogue.single;
+      dialogueLabel = dialogue.single.label;
     } else if (dialogue.length > 1) {
-      // Crossfade the clips' audio with the same length as the picture fade, so
-      // dialogue and image stay in sync through every transition.
-      String acc = dialogue.first;
+      // Crossfade the clips' audio over exactly the picture's overlap for those
+      // joins, so dialogue and image stay in sync through every transition.
+      String acc = dialogue.first.label;
       for (int i = 1; i < dialogue.length; i++) {
+        double overlap = 0;
+        for (int j = dialogue[i - 1].clipIndex; j < dialogue[i].clipIndex; j++) {
+          overlap += _joinSeconds(project, j);
+        }
+        // acrossfade rejects d=0; a 10 ms merge is inaudible and keeps a pair of
+        // touching audio clips in one chain.
         filters.add(
-          '[$acc][${dialogue[i]}]acrossfade=d=${_num(transition)}'
-          ':c1=tri:c2=tri[ac$i]',
+          '[$acc][${dialogue[i].label}]acrossfade='
+          'd=${_num(overlap <= 0 ? 0.01 : overlap)}:c1=tri:c2=tri[ac$i]',
         );
         acc = 'ac$i';
       }
@@ -447,7 +459,6 @@ class FfmpegCommandBuilder {
       ]);
     }
 
-    final double transition = project.transitionDuration.inMilliseconds / 1000;
     final List<String> filters = <String>[];
 
     for (int i = 0; i < project.clips.length; i++) {
@@ -466,10 +477,12 @@ class FfmpegCommandBuilder {
     String videoLabel = 'v0';
     double combined = project.clips.first.seconds;
     for (int i = 1; i < project.clips.length; i++) {
-      final double offset = combined - transition;
+      final double gap = _joinSeconds(project, i - 1);
+      final double offset = combined - gap;
       filters.add(
-        '[$videoLabel][v$i]xfade=transition=${project.manifest.transition.type}'
-        ':duration=${_num(transition)}:offset=${_num(offset)}[x$i]',
+        '[$videoLabel][v$i]xfade=transition='
+        '${project.transitionTypeAtJoin(i - 1)}'
+        ':duration=${_num(gap)}:offset=${_num(offset)}[x$i]',
       );
       videoLabel = 'x$i';
       combined = offset + project.clips[i].seconds;
@@ -889,4 +902,21 @@ class FfmpegCommandBuilder {
 
   static String _seconds(Duration duration) =>
       _num(duration.inMicroseconds / Duration.microsecondsPerSecond);
+
+  /// The overlap at one join, in seconds.
+  ///
+  /// `xfade` and `acrossfade` reject a zero duration, and a join can only be
+  /// clamped to zero when a clip is shorter than 2 ms. Say so plainly instead of
+  /// letting FFmpeg fail with an opaque filter error.
+  static double _joinSeconds(EditorProject project, int joinIndex) {
+    final double seconds = project.transitionAtJoin(joinIndex).inMicroseconds /
+        Duration.microsecondsPerSecond;
+    if (seconds <= 0) {
+      throw ArgumentError(
+        'Clip ${joinIndex + 1} is too short to cross-fade into clip '
+        '${joinIndex + 2}',
+      );
+    }
+    return seconds;
+  }
 }

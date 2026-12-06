@@ -208,22 +208,34 @@ class TimelinePainter extends CustomPainter {
       }
     }
 
-    // Transition markers sit in the overlap between two clips.
-    final double td = project.transitionDuration.inMilliseconds / 1000;
-    if (td > 0) {
-      for (int i = 1; i < project.clips.length; i++) {
-        final double overlapStart =
-            project.clipStartAt(i).inMilliseconds / 1000;
-        final double x = (overlapStart + td / 2) * pixelsPerSecond;
-        final double y = _audioLaneTop - laneGap / 2;
-        paint.color = AppColors.accent;
-        final Path diamond = Path()
-          ..moveTo(x, y - 4)
-          ..lineTo(x + 4, y)
-          ..lineTo(x, y + 4)
-          ..lineTo(x - 4, y)
-          ..close();
-        canvas.drawPath(diamond, paint);
+    // Transition markers sit on the join, halfway through the overlap, so a tap
+    // there lands on this gap and opens its own sheet.
+    for (int i = 0; i < project.joinCount; i++) {
+      final double at = project.joinCenterAt(i).inMicroseconds /
+          Duration.microsecondsPerSecond;
+      final double x = at * pixelsPerSecond;
+      final double y = _audioLaneTop - laneGap / 2;
+      final bool custom = project.transitionOverrideAt(i) != null;
+      paint.color = custom
+          ? AppColors.accent
+          : AppColors.accent.withValues(alpha: 0.55);
+      final double r = custom ? 5 : 4;
+      final Path diamond = Path()
+        ..moveTo(x, y - r)
+        ..lineTo(x + r, y)
+        ..lineTo(x, y + r)
+        ..lineTo(x - r, y)
+        ..close();
+      canvas.drawPath(diamond, paint);
+      if (custom) {
+        // A ring marks a gap the user has given its own transition, so the
+        // timeline says where the overrides are without opening anything.
+        paint
+          ..color = AppColors.accent.withValues(alpha: 0.45)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5;
+        canvas.drawCircle(Offset(x, y), 8, paint);
+        paint.style = PaintingStyle.fill;
       }
     }
 

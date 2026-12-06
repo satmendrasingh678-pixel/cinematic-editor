@@ -192,8 +192,16 @@ void main() {
       );
 
       // clip 1: 2 - 0.3 = 1.7 ; clip 2: 1.7 + 2 - 0.3 = 3.4
-      expect(graph, contains('xfade=transition=flash:duration=0.3:offset=1.7'));
-      expect(graph, contains('xfade=transition=flash:duration=0.3:offset=3.4'));
+      // The manifest says `flash`, which is not an xfade name — FFmpeg rejects
+      // it. The graph has to carry the filter that actually renders.
+      expect(
+        graph,
+        contains('xfade=transition=fadewhite:duration=0.3:offset=1.7'),
+      );
+      expect(
+        graph,
+        contains('xfade=transition=fadewhite:duration=0.3:offset=3.4'),
+      );
       expect(RegExp('xfade=').allMatches(graph).length, 2);
     });
 

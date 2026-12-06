@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/theme/theme.dart';
 import '../../../core/video/ffmpeg_command_builder.dart';
 import '../../../core/video/video_render_service.dart';
+import '../../../domain/entities/clip_transition.dart';
 import '../../../domain/entities/editor_project.dart';
 import '../../../domain/entities/look.dart';
 import '../../../domain/entities/sticker_overlay.dart';
@@ -117,6 +118,29 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
       }
     }
     return _clipAt(project, _playhead);
+  }
+
+  /// Tapping the timeline seeks, unless the tap lands on a transition marker:
+  /// the join between two clips then opens its own sheet instead.
+  void _handleTimelineTap(double x) {
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null) return;
+    final int? join = _joinAt(project, x);
+    if (join == null) {
+      _selectAt(x);
+      return;
+    }
+    unawaited(_transitionSheet(join));
+  }
+
+  /// The join whose marker sits within a finger's width of [x], if any.
+  int? _joinAt(EditorProject project, double x) {
+    for (int i = 0; i < project.joinCount; i++) {
+      final double center =
+          project.joinCenterAt(i).inMicroseconds / Duration.microsecondsPerSecond;
+      if ((center * _pixelsPerSecond - x).abs() <= 18) return i;
+    }
+    return null;
   }
 
   void _selectAt(double x) {
@@ -366,6 +390,25 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
     );
   }
 
+  /// Opens the transition sheet for the join after clip [join].
+  Future<void> _transitionSheet(int join) async {
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null || join < 0 || join >= project.joinCount) {
+      _toast('Tap the diamond between two clips');
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.large)),
+      ),
+      builder: (BuildContext context) => _TransitionSheet(join: join),
+    );
+  }
+
   /// Opens the look sheet. The monitor keeps showing the ungraded film while the
   /// sheet is open — the real grade comes from the LUT, so it is shown by
   /// rendering rather than faked with a tint.
@@ -602,6 +645,7 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
                 selectedClipId: _selectedClipId,
                 width: timelineWidth,
                 onSeek: _selectAt,
+                onTap: _handleTimelineTap,
                 onZoom: (double factor) {
                   setState(() {
                     _pixelsPerSecond = (_pixelsPerSecond * factor)
@@ -1008,6 +1052,7 @@ class _TimelineViewport extends StatelessWidget {
     required this.selectedClipId,
     required this.width,
     required this.onSeek,
+    required this.onTap,
     required this.onZoom,
   });
 
@@ -1017,6 +1062,7 @@ class _TimelineViewport extends StatelessWidget {
   final String? selectedClipId;
   final double width;
   final ValueChanged<double> onSeek;
+  final ValueChanged<double> onTap;
   final ValueChanged<double> onZoom;
 
   @override
@@ -1056,7 +1102,7 @@ class _TimelineViewport extends StatelessWidget {
               height: height,
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTapDown: (TapDownDetails d) => onSeek(d.localPosition.dx),
+                onTapDown: (TapDownDetails d) => onTap(d.localPosition.dx),
                 onHorizontalDragUpdate: (DragUpdateDetails d) =>
                     onSeek(d.localPosition.dx),
                 child: CustomPaint(
@@ -2053,6 +2099,229 @@ class _LookCard extends StatelessWidget {
               const SizedBox(height: AppSpace.xs),
               Text(
                 name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppType.label12.copyWith(
+                  color: selected ? AppColors.accent : AppColors.text,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Transition sheet for one gap: pick a type, set its length, or hand the same
+/// type to every gap in the film.
+class _TransitionSheet extends ConsumerWidget {
+  const _TransitionSheet({required this.join});
+
+  final int join;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final EditorProject? project = ref.watch(editorProjectProvider);
+    if (project == null || join < 0 || join >= project.joinCount) {
+      return const SizedBox.shrink();
+    }
+
+    final EditorProjectNotifier editor =
+        ref.read(editorProjectProvider.notifier);
+    final ClipTransition? override = project.transitionOverrideAt(join);
+    final String type = project.transitionTypeAtJoin(join);
+    final double effective =
+        project.transitionAtJoin(join).inMicroseconds /
+        Duration.microsecondsPerSecond;
+    final double requested = override?.seconds ?? project.manifest.transition.duration;
+    final double sliderValue =
+        requested.clamp(minTransitionSeconds, maxTransitionSeconds).toDouble();
+    final bool clamped = (requested - effective).abs() > 0.005;
+    final String leftLabel = project.clips[join].label;
+    final String rightLabel = project.clips[join + 1].label;
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.lg,
+          AppSpace.md,
+          AppSpace.lg,
+          AppSpace.lg,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text('Transition', style: AppType.title20),
+                ),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded, color: AppColors.muted),
+                  tooltip: 'Close',
+                ),
+              ],
+            ),
+            Text(
+              '$leftLabel → $rightLabel'
+              '${override == null ? ' · template default' : ''}',
+              style: AppType.body14.copyWith(color: AppColors.muted),
+            ),
+            const SizedBox(height: AppSpace.md),
+            SizedBox(
+              height: 92,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: transitionPresets.length,
+                separatorBuilder: (BuildContext context, int index) =>
+                    const SizedBox(width: AppSpace.sm),
+                itemBuilder: (BuildContext context, int index) {
+                  final TransitionPreset preset = transitionPresets[index];
+                  return _TransitionCard(
+                    key: ValueKey<String>('transition_card_${preset.type}'),
+                    preset: preset,
+                    selected: preset.type == type,
+                    onTap: () => editor.setTransition(join, type: preset.type),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: AppSpace.sm),
+            Text(
+              transitionPresetFor(type)?.blurb ?? '',
+              style: AppType.body14.copyWith(color: AppColors.text),
+            ),
+            const SizedBox(height: AppSpace.md),
+            Row(
+              children: <Widget>[
+                Text('DURATION', style: AppType.label12),
+                const Spacer(),
+                Text(
+                  '${effective.toStringAsFixed(2)} s',
+                  style: AppType.numeric13.copyWith(color: AppColors.accent),
+                ),
+              ],
+            ),
+            SliderTheme(
+              data: SliderThemeData(
+                activeTrackColor: AppColors.accent,
+                inactiveTrackColor: AppColors.border,
+                thumbColor: AppColors.accent,
+                overlayColor: AppColors.accent.withValues(alpha: 0.12),
+                valueIndicatorColor: AppColors.surfaceRaised,
+                valueIndicatorTextStyle: AppType.numeric13,
+              ),
+              child: Slider(
+                value: sliderValue,
+                min: minTransitionSeconds,
+                max: maxTransitionSeconds,
+                divisions: 18,
+                label: '${sliderValue.toStringAsFixed(2)} s',
+                onChanged: (double value) =>
+                    editor.setTransition(join, seconds: value),
+                semanticFormatterCallback: (double value) =>
+                    'Transition length ${value.toStringAsFixed(2)} seconds',
+              ),
+            ),
+            if (clamped)
+              Text(
+                'The clips either side are short, so the render uses '
+                '${effective.toStringAsFixed(2)} s.',
+                style: AppType.label12.copyWith(color: AppColors.muted),
+              ),
+            Wrap(
+              spacing: AppSpace.sm,
+              runSpacing: AppSpace.sm,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                TextButton.icon(
+                  onPressed: () => editor.setTransitionOnAllJoins(type),
+                  icon: const Icon(Icons.done_all_rounded, size: 18),
+                  label: const Text('Apply to all gaps'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.accent,
+                  ),
+                ),
+                if (override != null)
+                  TextButton(
+                    onPressed: () => editor.resetTransition(join),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.muted,
+                    ),
+                    child: const Text('Template default'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One transition card in the strip.
+class _TransitionCard extends StatelessWidget {
+  const _TransitionCard({
+    super.key,
+    required this.preset,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final TransitionPreset preset;
+  final bool selected;
+  final VoidCallback onTap;
+
+  static const Map<String, IconData> _icons = <String, IconData>{
+    'blur_on': Icons.blur_on_rounded,
+    'brightness_3': Icons.brightness_3_rounded,
+    'swap_horiz': Icons.swap_horiz_rounded,
+    'zoom_in': Icons.zoom_in_rounded,
+    'camera': Icons.camera_rounded,
+    'flare': Icons.flare_rounded,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${preset.name} transition',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: SizedBox(
+          width: 84,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                height: 56,
+                width: 84,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? AppColors.accent.withValues(alpha: 0.16)
+                      : AppColors.surfaceRaised,
+                  borderRadius: AppRadius.smallAll,
+                  border: Border.all(
+                    color: selected ? AppColors.accent : AppColors.border,
+                    width: selected ? 2 : 1,
+                  ),
+                ),
+                child: Icon(
+                  _icons[preset.icon] ?? Icons.blur_on_rounded,
+                  size: 22,
+                  color: selected ? AppColors.accent : AppColors.muted,
+                ),
+              ),
+              const SizedBox(height: AppSpace.xs),
+              Text(
+                preset.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppType.label12.copyWith(

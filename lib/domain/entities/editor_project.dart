@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'clip_transition.dart';
 import 'look.dart';
 import 'template.dart';
 import 'template_manifest.dart';
@@ -109,6 +110,7 @@ class EditorProject {
     this.overlays = const <TextOverlay>[],
     this.stickers = const <StickerOverlay>[],
     this.look,
+    this.transitions = const <ClipTransition>[],
   });
 
   final String id;
@@ -138,6 +140,12 @@ class EditorProject {
   /// for the LUT twice.
   final Look? look;
 
+  /// Per-gap transition overrides, keyed by the clip on the left of the join.
+  ///
+  /// Empty means every join uses the template's transition; a gap the user has
+  /// touched appears here and wins for that join only.
+  final List<ClipTransition> transitions;
+
   /// Text burned in by the template's title rule. Empty = no title card.
   final String titleText;
 
@@ -146,12 +154,12 @@ class EditorProject {
 
   final ExportSettings export;
 
-  /// Crossfade length actually used between clips.
+  /// The template's own transition length, clamped so a short clip pair cannot
+  /// ask for an invalid `xfade`.
   ///
-  /// The manifest asks for e.g. 0.3 s, but a 0.3 s xfade between 0.2 s clips is
-  /// invalid FFmpeg (offset must stay positive). Clamping to half of the
-  /// shortest clip keeps every command valid and keeps the editor's total
-  /// duration honest.
+  /// Kept for the manifest's default: every join resolves through
+  /// [transitionAtJoin], which prefers the gap's override and applies the same
+  /// clamp against that pair of clips.
   Duration get transitionDuration {
     if (clips.length < 2) return Duration.zero;
     final int shortest = clips
@@ -163,9 +171,54 @@ class EditorProject {
     return Duration(milliseconds: math.max(0, clamped));
   }
 
-  /// Length of the finished film, with overlapping transitions subtracted.
-  Duration get duration =>
-      timelineDuration(clips, transition: transitionDuration);
+  /// Number of joins — the gaps a transition can live in.
+  int get joinCount => math.max(0, clips.length - 1);
+
+  /// The user's override for the join after clip [index], if any.
+  ClipTransition? transitionOverrideAt(int index) {
+    if (index < 0 || index >= joinCount) return null;
+    final String left = clips[index].id;
+    for (final ClipTransition transition in transitions) {
+      if (transition.leftClipId == left) return transition;
+    }
+    return null;
+  }
+
+  /// The `xfade` type for the join after clip [index]: the gap's own choice, or
+  /// the template's, folded onto a filter this app can render.
+  String transitionTypeAtJoin(int index) {
+    if (index < 0 || index >= joinCount) return 'fade';
+    return canonicalTransitionType(
+      transitionOverrideAt(index)?.type ?? manifest.transition.type,
+    );
+  }
+
+  /// Overlap used at the join after clip [index], clamped to half of the shorter
+  /// neighbour so FFmpeg's `offset` stays positive.
+  Duration transitionAtJoin(int index) {
+    if (index < 0 || index >= joinCount) return Duration.zero;
+    final int shortest = math.min(
+      clips[index].duration.inMilliseconds,
+      clips[index + 1].duration.inMilliseconds,
+    );
+    final double requested = transitionOverrideAt(index)?.seconds ??
+        manifest.transition.duration;
+    final int millis = (requested * 1000).round();
+    return Duration(milliseconds: math.max(0, math.min(millis, shortest ~/ 2)));
+  }
+
+  /// Length of the finished film, with each join's own overlap subtracted.
+  Duration get duration {
+    if (clips.isEmpty) return Duration.zero;
+    int micros = clips.fold<int>(
+      0,
+      (int total, TimelineClip clip) => total + clip.duration.inMicroseconds,
+    );
+    for (int i = 0; i < joinCount; i++) {
+      micros -= transitionAtJoin(i).inMicroseconds;
+    }
+    return Duration(microseconds: math.max(0, micros));
+  }
 
   double get durationSeconds =>
       duration.inMicroseconds / Duration.microsecondsPerSecond;
@@ -181,19 +234,24 @@ class EditorProject {
   bool get isWithinClipRange =>
       clips.length >= manifest.clips.min && clips.length <= manifest.clips.max;
 
-  /// Timeline start of clip [index], transitions included.
+  /// Timeline start of clip [index], each earlier join's overlap removed.
   Duration clipStartAt(int index) {
     if (index <= 0) return Duration.zero;
     int micros = 0;
     for (int i = 0; i < index; i++) {
-      micros += clips[i].duration.inMicroseconds;
+      micros += clips[i].duration.inMicroseconds - transitionAtJoin(i).inMicroseconds;
     }
-    return Duration(
-      microseconds: math.max(
-        0,
-        micros - index * transitionDuration.inMicroseconds,
-      ),
-    );
+    return Duration(microseconds: math.max(0, micros));
+  }
+
+  /// Middle of the overlap at the join after clip [index] — where the timeline
+  /// puts its transition marker, and what a tap there opens.
+  Duration joinCenterAt(int index) {
+    if (index < 0 || index >= joinCount) return Duration.zero;
+    final int leftEnd =
+        clipStartAt(index).inMicroseconds + clips[index].duration.inMicroseconds;
+    final int rightStart = clipStartAt(index + 1).inMicroseconds;
+    return Duration(microseconds: (leftEnd + rightStart) ~/ 2);
   }
 
   /// Index of the clip under [position], or -1 when past the end.
@@ -220,6 +278,7 @@ class EditorProject {
     List<StickerOverlay>? stickers,
     Look? look,
     bool clearLook = false,
+    List<ClipTransition>? transitions,
   }) {
     return EditorProject(
       id: id,
@@ -232,6 +291,63 @@ class EditorProject {
       overlays: overlays ?? this.overlays,
       stickers: stickers ?? this.stickers,
       look: clearLook ? null : (look ?? this.look),
+      transitions: transitions ?? this.transitions,
+    );
+  }
+
+  /// Sets the type and/or length of the join after clip [join].
+  ///
+  /// Values are clamped to what the sheet offers so a stored document cannot
+  /// ask for a 12-second crossfade inside a 1-second clip.
+  EditorProject withTransition(int join, {String? type, double? seconds}) {
+    if (join < 0 || join >= joinCount) return this;
+    final ClipTransition? existing = transitionOverrideAt(join);
+    final ClipTransition next = ClipTransition(
+      leftClipId: clips[join].id,
+      type: canonicalTransitionType(
+        type ?? existing?.type ?? manifest.transition.type,
+      ),
+      seconds: (seconds ?? existing?.seconds ?? manifest.transition.duration)
+          .clamp(minTransitionSeconds, maxTransitionSeconds)
+          .toDouble(),
+    );
+    return copyWith(
+      transitions: <ClipTransition>[
+        for (final ClipTransition transition in transitions)
+          if (transition.leftClipId != next.leftClipId) transition,
+        next,
+      ],
+    );
+  }
+
+  /// Gives every gap the same type, keeping each gap's own length.
+  EditorProject withTransitionOnAllJoins(String type) {
+    if (joinCount == 0) return this;
+    final String canonical = canonicalTransitionType(type);
+    return copyWith(
+      transitions: <ClipTransition>[
+        for (int i = 0; i < joinCount; i++)
+          ClipTransition(
+            leftClipId: clips[i].id,
+            type: canonical,
+            seconds: (transitionOverrideAt(i)?.seconds ??
+                    manifest.transition.duration)
+                .clamp(minTransitionSeconds, maxTransitionSeconds)
+                .toDouble(),
+          ),
+      ],
+    );
+  }
+
+  /// Drops a gap's override, so it falls back to the template's transition.
+  EditorProject withoutTransition(int join) {
+    if (join < 0 || join >= joinCount) return this;
+    final String left = clips[join].id;
+    return copyWith(
+      transitions: <ClipTransition>[
+        for (final ClipTransition transition in transitions)
+          if (transition.leftClipId != left) transition,
+      ],
     );
   }
 

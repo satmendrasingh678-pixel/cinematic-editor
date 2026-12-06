@@ -240,6 +240,28 @@ class EditorProjectNotifier extends Notifier<EditorProject?> {
     state = current.withLookIntensity(intensity);
   }
 
+  /// Sets the transition at the join after clip [join]; null keeps whatever the
+  /// gap already had so the sheet can move one value at a time.
+  void setTransition(int join, {String? type, double? seconds}) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    state = current.withTransition(join, type: type, seconds: seconds);
+  }
+
+  /// Gives every gap the same transition type, keeping each gap's length.
+  void setTransitionOnAllJoins(String type) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    state = current.withTransitionOnAllJoins(type);
+  }
+
+  /// Puts one gap back on the template's transition.
+  void resetTransition(int join) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    state = current.withoutTransition(join);
+  }
+
   /// Drops overlays the user opened the sheet for and closed without typing in.
   void pruneBlankOverlays() {
     final EditorProject? current = state;
