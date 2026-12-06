@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -9,6 +10,7 @@ import '../../../core/theme/theme.dart';
 import '../../../core/video/ffmpeg_command_builder.dart';
 import '../../../core/video/video_render_service.dart';
 import '../../../domain/entities/editor_project.dart';
+import '../../../domain/entities/look.dart';
 import '../../../domain/entities/sticker_overlay.dart';
 import '../../../domain/entities/template.dart';
 import '../../../domain/entities/template_manifest.dart';
@@ -364,6 +366,32 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
     );
   }
 
+  /// Opens the look sheet. The monitor keeps showing the ungraded film while the
+  /// sheet is open — the real grade comes from the LUT, so it is shown by
+  /// rendering rather than faked with a tint.
+  Future<void> _lookSheet() async {
+    final EditorProject? project = ref.read(editorProjectProvider);
+    if (project == null || project.clips.isEmpty) {
+      _toast('Add a clip first');
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.large)),
+      ),
+      builder: (BuildContext context) => _LookSheet(
+        onPreview: () {
+          Navigator.of(context).pop();
+          unawaited(_playPreview());
+        },
+      ),
+    );
+  }
+
   /// Places one sticker at the playhead, centred, and selects it.
   void _addSticker(StickerAsset art) {
     final EditorProject? project = ref.read(editorProjectProvider);
@@ -482,7 +510,11 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
     await _previewTask?.cancel();
     try {
       final String output = await _service.cacheFile(
-        'editor_preview_${project.clips.length}_${project.duration.inSeconds}',
+        // The look is part of the name: switching looks must render a new file
+        // rather than overwrite the one the player is showing.
+        'editor_preview_${project.clips.length}_${project.duration.inSeconds}'
+        '_${project.look?.preset.id ?? 'none'}'
+        '_${((project.look?.intensity ?? 0) * 100).round()}',
         '.mp4',
       );
       final RenderTask task = await _service.startPreview(
@@ -589,6 +621,7 @@ class _TimelineEditorScreenState extends ConsumerState<TimelineEditorScreen> {
               onDelete: _delete,
               onText: _textSheet,
               onSticker: _stickerSheet,
+              onLook: _lookSheet,
               onTitle: _titleDialog,
               onMusic: () {
                 _editor.toggleMusic();
@@ -1054,6 +1087,7 @@ class _Toolbar extends StatelessWidget {
     required this.onDelete,
     required this.onText,
     required this.onSticker,
+    required this.onLook,
     required this.onTitle,
     required this.onMusic,
     required this.onExport,
@@ -1068,6 +1102,7 @@ class _Toolbar extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback onText;
   final VoidCallback onSticker;
+  final VoidCallback onLook;
   final VoidCallback onTitle;
   final VoidCallback onMusic;
   final VoidCallback onExport;
@@ -1106,6 +1141,12 @@ class _Toolbar extends StatelessWidget {
                     label: 'Sticker',
                     onTap: onSticker,
                     active: project.stickers.isNotEmpty,
+                  ),
+                  _Tool(
+                    icon: Icons.filter_vintage_outlined,
+                    label: 'Look',
+                    onTap: onLook,
+                    active: project.look != null,
                   ),
                   _Tool(icon: Icons.content_cut_rounded, label: 'Split', onTap: onSplit),
                   _Tool(icon: Icons.speed_rounded, label: 'Speed', onTap: onSpeed),
@@ -1790,6 +1831,236 @@ class _StickerChip extends StatelessWidget {
             border: Border.all(color: AppColors.border),
           ),
           child: Image.asset(art.asset, fit: BoxFit.contain),
+        ),
+      ),
+    );
+  }
+}
+
+/// Look picker: one cinematic LUT over the whole film, the strength the user
+/// dialled in, and a real graded preview instead of a faked tint.
+class _LookSheet extends ConsumerWidget {
+  const _LookSheet({required this.onPreview});
+
+  final VoidCallback onPreview;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final EditorProject? project = ref.watch(editorProjectProvider);
+    final Look? look = project?.look;
+    final LookPreset? picked = look?.preset;
+    final EditorProjectNotifier editor =
+        ref.read(editorProjectProvider.notifier);
+
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpace.lg,
+          AppSpace.md,
+          AppSpace.lg,
+          AppSpace.lg,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(child: Text('Looks', style: AppType.title20)),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close_rounded, color: AppColors.muted),
+                  tooltip: 'Close',
+                ),
+              ],
+            ),
+            Text(
+              'One grade over the finished film, under your text and stickers. '
+              'Preview renders 3 s of the real LUT.',
+              style: AppType.body14.copyWith(color: AppColors.muted),
+            ),
+            const SizedBox(height: AppSpace.md),
+            SizedBox(
+              height: 92,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: bundledLooks.length + 1,
+                separatorBuilder: (BuildContext context, int index) =>
+                    const SizedBox(width: AppSpace.sm),
+                itemBuilder: (BuildContext context, int index) {
+                  if (index == 0) {
+                    return _LookCard(
+                      key: const ValueKey<String>('look_card_original'),
+                      name: 'Original',
+                      selected: look == null,
+                      onTap: () => editor.setLook(null),
+                    );
+                  }
+                  final LookPreset preset = bundledLooks[index - 1];
+                  return _LookCard(
+                    key: ValueKey<String>('look_card_${preset.id}'),
+                    name: preset.name,
+                    shadowTint: preset.shadowTint,
+                    highlightTint: preset.highlightTint,
+                    selected: picked?.id == preset.id,
+                    onTap: () => editor.setLook(preset),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: AppSpace.sm),
+            Text(
+              picked == null
+                  ? 'Original — the template grade only'
+                  : '${picked.name} — ${picked.mood}',
+              style: AppType.body14.copyWith(color: AppColors.text),
+            ),
+            const SizedBox(height: AppSpace.md),
+            Row(
+              children: <Widget>[
+                Text('STRENGTH', style: AppType.label12),
+                const Spacer(),
+                Text(
+                  look == null ? '—' : '${(look.intensity * 100).round()}%',
+                  style: AppType.numeric13.copyWith(
+                    color: look == null ? AppColors.muted : AppColors.accent,
+                  ),
+                ),
+              ],
+            ),
+            SliderTheme(
+              data: SliderThemeData(
+                activeTrackColor: AppColors.accent,
+                inactiveTrackColor: AppColors.border,
+                thumbColor: AppColors.accent,
+                disabledActiveTrackColor: AppColors.border,
+                disabledInactiveTrackColor: AppColors.border,
+                disabledThumbColor: AppColors.muted,
+                overlayColor: AppColors.accent.withValues(alpha: 0.12),
+                valueIndicatorColor: AppColors.surfaceRaised,
+                valueIndicatorTextStyle: AppType.numeric13,
+              ),
+              child: Slider(
+                value: look?.intensity ?? 0,
+                divisions: 20,
+                label: '${((look?.intensity ?? 0) * 100).round()}%',
+                onChanged: picked == null ? null : editor.setLookIntensity,
+                semanticFormatterCallback: (double value) =>
+                    'Look strength ${(value * 100).round()} percent',
+              ),
+            ),
+            Wrap(
+              spacing: AppSpace.sm,
+              runSpacing: AppSpace.sm,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  onPressed: picked == null ? null : onPreview,
+                  icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                  label: const Text('Preview 3 s'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.accent,
+                    disabledForegroundColor: AppColors.muted,
+                    side: BorderSide(
+                      color: picked == null
+                          ? AppColors.border
+                          : AppColors.accent.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ),
+                if (picked != null)
+                  TextButton.icon(
+                    onPressed: () => editor.setLook(null),
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    label: const Text('Remove look'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.muted,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One card in the look strip: a two-tone swatch read as the look's direction,
+/// with the name under it.
+class _LookCard extends StatelessWidget {
+  const _LookCard({
+    super.key,
+    required this.name,
+    required this.selected,
+    required this.onTap,
+    this.shadowTint,
+    this.highlightTint,
+  });
+
+  final String name;
+  final bool selected;
+  final VoidCallback onTap;
+  final int? shadowTint;
+  final int? highlightTint;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool plain = shadowTint == null || highlightTint == null;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '$name look',
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: SizedBox(
+          width: 84,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                height: 56,
+                width: 84,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: plain ? AppColors.surfaceRaised : null,
+                  gradient: plain
+                      ? null
+                      : LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: <Color>[
+                            Color(shadowTint!),
+                            Color(highlightTint!),
+                          ],
+                        ),
+                  borderRadius: AppRadius.smallAll,
+                  border: Border.all(
+                    color: selected ? AppColors.accent : AppColors.border,
+                    width: selected ? 2 : 1,
+                  ),
+                ),
+                child: plain
+                    ? const Icon(
+                        Icons.block_rounded,
+                        size: 18,
+                        color: AppColors.muted,
+                      )
+                    : null,
+              ),
+              const SizedBox(height: AppSpace.xs),
+              Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppType.label12.copyWith(
+                  color: selected ? AppColors.accent : AppColors.text,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

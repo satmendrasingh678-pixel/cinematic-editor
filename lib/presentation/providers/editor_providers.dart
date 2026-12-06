@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/video/video_render_service.dart';
 import '../../domain/entities/editor_project.dart';
+import '../../domain/entities/look.dart';
 import '../../domain/entities/sticker_overlay.dart';
 import '../../domain/entities/template.dart';
 import '../../domain/entities/template_manifest.dart';
@@ -213,6 +214,30 @@ class EditorProjectNotifier extends Notifier<EditorProject?> {
     final EditorProject? current = state;
     if (current == null) return;
     state = current.removeSticker(stickerId);
+  }
+
+  /// Picks the look for the whole film, or clears it with null. Re-picking the
+  /// look that is already on keeps its strength; a different look starts at full
+  /// strength rather than inheriting a strength tuned for the old one.
+  void setLook(LookPreset? preset) {
+    final EditorProject? current = state;
+    if (current == null) return;
+    if (preset == null) {
+      if (current.look == null) return;
+      state = current.withLook(null);
+      return;
+    }
+    final Look? active = current.look;
+    final double intensity =
+        active != null && active.preset.id == preset.id ? active.intensity : 1.0;
+    state = current.withLook(Look(preset: preset, intensity: intensity));
+  }
+
+  /// Moves the intensity of the current look; does nothing when none is picked.
+  void setLookIntensity(double intensity) {
+    final EditorProject? current = state;
+    if (current == null || current.look == null) return;
+    state = current.withLookIntensity(intensity);
   }
 
   /// Drops overlays the user opened the sheet for and closed without typing in.

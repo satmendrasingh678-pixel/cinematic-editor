@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import '../../domain/entities/editor_project.dart';
+import '../../domain/entities/look.dart';
 import '../../domain/entities/sticker_overlay.dart';
 import '../../domain/entities/template_manifest.dart';
 import '../../domain/entities/text_overlay.dart';
@@ -288,12 +289,30 @@ class VideoRenderService {
       if (project.musicEnabled && manifest.music != null) manifest.music!.file,
       for (final SfxCue cue in manifest.sfx) cue.file,
     ];
-    if (relative.isEmpty) return const <String, String>{};
 
-    return _bridge.fetchTemplateAssets(
-      manifestPath: project.template.manifestPath,
-      relativePaths: relative,
-    );
+    final Map<String, String> assets = <String, String>{};
+    if (relative.isNotEmpty) {
+      assets.addAll(await _bridge.fetchTemplateAssets(
+        manifestPath: project.template.manifestPath,
+        relativePaths: relative,
+      ));
+    }
+
+    // The user's look comes from the app bundle, never from the template
+    // folder: it is our own LUT, and a look the user picked on the monitor must
+    // not quietly drop out of the file they share.
+    final Look? look = project.look;
+    if (look != null && look.isActive) {
+      final String? lut = await _bridge.bundledAsset(look.preset.assetPath);
+      if (lut == null) {
+        throw RenderException(
+          'The ${look.preset.name} look is missing from this build '
+          '(${look.preset.assetPath}). Nothing was exported.',
+        );
+      }
+      assets[look.preset.relativePath] = lut;
+    }
+    return assets;
   }
 
   /// The .ttf `drawtext` renders overlays with, unpacked once per app run.

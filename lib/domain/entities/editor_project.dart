@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'look.dart';
 import 'template.dart';
 import 'template_manifest.dart';
 import 'sticker_overlay.dart';
@@ -107,6 +108,7 @@ class EditorProject {
     this.export = ExportSettings.hd1080p60,
     this.overlays = const <TextOverlay>[],
     this.stickers = const <StickerOverlay>[],
+    this.look,
   });
 
   final String id;
@@ -127,6 +129,14 @@ class EditorProject {
   /// image input in the filtergraph, text is a `drawtext` option group, and
   /// mixing them in one list would make the builder branch on type for no gain.
   final List<StickerOverlay> stickers;
+
+  /// The cinematic LUT the user picked for the whole film, or null for the
+  /// template's own grade only.
+  ///
+  /// One grade over the finished picture rather than per clip: it keeps the
+  /// look identical either side of a crossfade, and a two-clip film does not pay
+  /// for the LUT twice.
+  final Look? look;
 
   /// Text burned in by the template's title rule. Empty = no title card.
   final String titleText;
@@ -208,6 +218,8 @@ class EditorProject {
     ExportSettings? export,
     List<TextOverlay>? overlays,
     List<StickerOverlay>? stickers,
+    Look? look,
+    bool clearLook = false,
   }) {
     return EditorProject(
       id: id,
@@ -219,7 +231,20 @@ class EditorProject {
       export: export ?? this.export,
       overlays: overlays ?? this.overlays,
       stickers: stickers ?? this.stickers,
+      look: clearLook ? null : (look ?? this.look),
     );
+  }
+
+  /// Picks a look, or drops back to the template grade with null.
+  EditorProject withLook(Look? look) =>
+      copyWith(look: look, clearLook: look == null);
+
+  /// Only the strength changes; the preset is kept. Returns the same project
+  /// when no look is picked, so a stray slider tick cannot invent one.
+  EditorProject withLookIntensity(double intensity) {
+    final Look? current = look;
+    if (current == null) return this;
+    return copyWith(look: current.withIntensity(intensity));
   }
 
   /// Overlays that actually have text, in draw order. This is what the monitor

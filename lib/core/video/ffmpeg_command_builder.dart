@@ -1,4 +1,5 @@
 import '../../domain/entities/editor_project.dart';
+import '../../domain/entities/look.dart';
 import '../../domain/entities/sticker_overlay.dart';
 import '../../domain/entities/template_manifest.dart';
 import '../../domain/entities/text_overlay.dart';
@@ -236,9 +237,17 @@ class FfmpegCommandBuilder {
     }
     // yuv420p for the encoder: some hardware encoders reject 4:4:4.
     filters.add('[$videoLabel]format=yuv420p[vbase]');
+    // The look sits here, on the finished picture: once across a crossfade, and
+    // under the text and stickers so captions keep their own colour.
+    final String picture = _appendLook(
+      filters: filters,
+      input: 'vbase',
+      project: project,
+      assetPaths: request.assetPaths,
+    );
     filters.addAll(
       _overlayChain(
-        input: 'vbase',
+        input: picture,
         output: 'vtext',
         overlays: project.visibleOverlays,
         fontPath: request.fontPath,
@@ -466,9 +475,15 @@ class FfmpegCommandBuilder {
       combined = offset + project.clips[i].seconds;
     }
     filters.add('[$videoLabel]format=yuv420p[vbase]');
+    final String picture = _appendLook(
+      filters: filters,
+      input: 'vbase',
+      project: project,
+      assetPaths: request.assetPaths,
+    );
     filters.addAll(
       _overlayChain(
-        input: 'vbase',
+        input: picture,
         output: 'vtext',
         overlays: project.visibleOverlays,
         fontPath: request.fontPath,
@@ -791,6 +806,70 @@ class FfmpegCommandBuilder {
       current = next;
     }
     return filters;
+  }
+
+  /// Appends the whole-film look stage and returns the label the layers above
+  /// it should read.
+  ///
+  /// Returns [input] untouched when no look is on, so a film without one builds
+  /// exactly the command it built before this feature existed.
+  String _appendLook({
+    required List<String> filters,
+    required String input,
+    required EditorProject project,
+    required Map<String, String> assetPaths,
+  }) {
+    final Look? look = project.look;
+    if (look == null || !look.isActive) return input;
+
+    final String lutPath = _asset(assetPaths, look.preset.relativePath) ?? '';
+    if (lutPath.isEmpty) {
+      throw ArgumentError(
+        'The ${look.preset.name} look has no LUT file; '
+        'ExportRequest.assetPaths must carry ${look.preset.relativePath}',
+      );
+    }
+    filters.addAll(_lookChain(
+      input: input,
+      output: 'vlook',
+      lutPath: lutPath,
+      intensity: look.intensity,
+    ));
+    return 'vlook';
+  }
+
+  /// The `lut3d` stage, plus the mix that turns the intensity slider into a
+  /// blend between the ungarded frame and the graded one.
+  ///
+  /// The blend runs in 4:4:4 because `blend` needs both branches in the same
+  /// pixel format and mixing chroma at 4:2:0 smears the edges; the frame goes
+  /// back to 4:2:0 for the layers above.
+  List<String> _lookChain({
+    required String input,
+    required String output,
+    required String lutPath,
+    required double intensity,
+  }) {
+    final double mix = intensity.clamp(0.0, 1.0).toDouble();
+    final String lut = 'lut3d=file=${_escapeFilterPath(lutPath)}:interp=trilinear';
+
+    if (mix >= 0.999) {
+      return <String>['[$input]$lut[$output]'];
+    }
+
+    final String orig = 'lko';
+    final String graded = 'lkg';
+    final String mixed = 'lkb';
+    return <String>[
+      '[$input]format=yuv444p[lk$input]',
+      '[lk$input]split[$orig$input][$graded$input]',
+      '[$graded$input]$lut[lgr$input]',
+      // A* is the untouched branch and B* the graded one, so mix=0.25 lets a
+      // quarter of the look through — the number the slider shows.
+      '[$orig$input][lgr$input]blend=all_expr='
+          "'A*(1-${_num(mix)})+B*${_num(mix)}'[$mixed$input]",
+      '[$mixed$input]format=yuv420p[$output]',
+    ];
   }
 
   /// FFmpeg filter option values treat `:` and `\` as syntax, so a path with a
