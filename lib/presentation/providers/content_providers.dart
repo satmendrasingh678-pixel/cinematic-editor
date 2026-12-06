@@ -1,8 +1,8 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../data/models/course.dart';
-import '../../data/models/template.dart';
+import '../../../domain/entities/course.dart';
+import '../../../domain/entities/template.dart';
 
 // Firestore silently drops every document that lacks the field a query orders
 // by, so orderBy('createdAt') returns an empty list while the seeded documents
@@ -67,3 +67,4 @@ final courseByIdProvider = StreamProvider.family<Course?, String>((ref, id) {
       .snapshots()
       .map((doc) => doc.exists ? Course.fromDoc(doc) : null);
 });
+final firebaseStatusProvider = Provider<bool>((ref) => true);
