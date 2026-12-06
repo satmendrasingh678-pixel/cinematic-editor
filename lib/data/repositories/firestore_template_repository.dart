@@ -55,6 +55,33 @@ class FirestoreTemplateRepository implements TemplateRepository {
 
   @override
   Future<TemplateManifest> loadManifest(Template template) async {
+    // An embedded manifest wins over the Storage copy: it keeps the editor
+    // usable on a project with no Storage bucket (Storage needs Blaze).
+    final String? inline = template.manifestJson;
+    if (inline != null && inline.trim().isNotEmpty) {
+      final String cacheKey = '${template.id}:inline';
+      final TemplateManifest? cachedInline = _manifestCache[cacheKey];
+      if (cachedInline != null) return cachedInline;
+
+      final Object? decodedInline;
+      try {
+        decodedInline = jsonDecode(inline);
+      } on FormatException {
+        throw ManifestUnavailableException(
+          '${template.id}:manifestJson (not valid JSON)',
+        );
+      }
+      if (decodedInline is! Map<String, dynamic>) {
+        throw ManifestUnavailableException(
+          '${template.id}:manifestJson (not a JSON object)',
+        );
+      }
+
+      final TemplateManifest manifest = TemplateManifest.fromJson(decodedInline);
+      _manifestCache[cacheKey] = manifest;
+      return manifest;
+    }
+
     final String path = template.manifestPath;
     if (path.isEmpty) throw ManifestUnavailableException('${template.id}:empty');
 

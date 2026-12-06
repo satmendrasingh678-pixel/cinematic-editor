@@ -1,15 +1,10 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// Shared handles so the screen can be swapped for fakes in tests.
 final firestoreProvider = Provider<FirebaseFirestore>(
   (ref) => FirebaseFirestore.instance,
-);
-
-final storageProvider = Provider<FirebaseStorage>(
-  (ref) => FirebaseStorage.instance,
 );
 
 const String templatesCollection = 'templates';
@@ -116,11 +111,12 @@ const List<Map<String, Object?>> templateSeeds = <Map<String, Object?>>[
   },
 ];
 
-/// Render recipes uploaded to Storage at each template's `manifestPath`.
+/// Render recipes stored on each document as the `manifestJson` string.
 ///
 /// Same JSON `tool/seed` writes — `test/seed_catalogue_contract_test.dart`
 /// checks that every manifest the catalogue ships stays parseable by
-/// `TemplateManifest.fromJson`.
+/// `TemplateManifest.fromJson`. Keeping it inline means the editor needs no
+/// Storage bucket, which is what an un-upgraded (Spark) project lacks.
 const Map<String, String> templateManifests = <String, String>{
   'kgf_action': r'''{"version":1,"clips":{"min":4,"max":5,"maxSecondsPerClip":2.2},"grade":{"lutPath":"luts/kgf_action.cube","lutMix":1,"contrast":1.12,"saturation":0.86,"brightness":-0.02,"vignette":true},"transition":{"type":"flash","duration":0.18},"timing":{"speed":0.9,"beatPerClip":2.2},"sfx":[{"file":"sfx/whoosh_low.m4a","atClip":1,"gain":0.4},{"file":"sfx/impact_boom.m4a","atClip":3,"gain":0.35}],"title":{"styleId":"bold_condensed","defaultText":"CHAPTER ONE","position":"lowerThird"},"music":{"file":"music/epic_bed.m4a","gain":0.5,"duckUnderDialogue":true},"export":{"width":1920,"height":1080,"fps":30,"bitrateKbps":12000,"audioBitrateKbps":192}}''',
   'interstellar_scifi':
@@ -172,23 +168,10 @@ class _SeedDataScreenState extends ConsumerState<SeedDataScreen> {
 
     try {
       final FirebaseFirestore firestore = ref.read(firestoreProvider);
-      final FirebaseStorage storage = ref.read(storageProvider);
 
-      // Manifests first: a document whose manifestPath points at nothing is
-      // exactly the state that broke the editor, so the documents only land
-      // once every manifest is in Storage.
-      for (final Map<String, Object?> seed in templateSeeds) {
-        final String slug = seed['slug']! as String;
-        final String path = seed['manifestPath']! as String;
-
-        await storage.ref(path).putString(
-              templateManifests[slug]!,
-              format: PutStringFormat.raw,
-              metadata: SettableMetadata(contentType: 'application/json'),
-            );
-      }
-
-      // One batch: either all documents land or none do.
+      // One batch: either all documents land or none do. The manifest travels
+      // inside the document as a JSON string, so no Storage bucket (and no
+      // Blaze plan) is needed for the editor to open a template.
       final WriteBatch batch = firestore.batch();
 
       for (final Map<String, Object?> seed in templateSeeds) {
@@ -197,6 +180,7 @@ class _SeedDataScreenState extends ConsumerState<SeedDataScreen> {
           firestore.collection(templatesCollection).doc(slug),
           <String, dynamic>{
             ...seed,
+            'manifestJson': templateManifests[slug],
             'createdAt': FieldValue.serverTimestamp(),
             'updatedAt': FieldValue.serverTimestamp(),
           },
@@ -213,9 +197,9 @@ class _SeedDataScreenState extends ConsumerState<SeedDataScreen> {
 
       if (!mounted) return;
       setState(() {
-        _message = 'Uploaded ${templateManifests.length} manifests to Storage '
-            'and wrote ${templateSeeds.length} templates and '
-            '${courseSeeds.length} courses. Open a template to try the editor.';
+        _message = 'Wrote ${templateSeeds.length} templates (each with its '
+            'manifest inside the document) and ${courseSeeds.length} courses. '
+            'Open a template to try the editor.';
       });
     } on FirebaseException catch (error) {
       if (!mounted) return;
@@ -236,14 +220,13 @@ class _SeedDataScreenState extends ConsumerState<SeedDataScreen> {
     }
   }
 
-  /// Turns the two failures this screen actually hits into instructions.
+  /// Turns the failures this screen actually hits into instructions.
   String _explain(FirebaseException error) {
     final String code = error.code;
-    if (code == 'unauthorized' || code == 'permission-denied') {
-      return 'Storage refused the manifest upload ($code). Its rules must '
-          'allow writes to "templates/**" for this account — or upload the '
-          'manifests by hand / run tool/seed with a service account, which '
-          'bypasses the rules.';
+    if (code == 'permission-denied') {
+      return 'Firestore refused the write ($code). Its rules must allow '
+          'writes to "$templatesCollection" and "$coursesCollection" for this '
+          'account.';
     }
     return 'Firebase error "$code": ${error.message ?? 'no details'}';
   }
@@ -267,11 +250,12 @@ class _SeedDataScreenState extends ConsumerState<SeedDataScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                '${templateManifests.length} manifests to Storage and '
-                '${templateSeeds.length} documents in "$templatesCollection", '
+                '${templateSeeds.length} documents in "$templatesCollection" '
+                '(each carrying its manifest as a "manifestJson" string), '
                 'plus ${courseSeeds.length} in "$coursesCollection". '
                 'Document ids are the template slug, so running it again '
-                'overwrites rather than duplicates.',
+                'overwrites rather than duplicates. Nothing is written to '
+                'Storage, so this works without the Blaze plan.',
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: colors.onSurfaceVariant,
                 ),

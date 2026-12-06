@@ -4,8 +4,11 @@
 /// `data/models/template_dto.dart` so the domain layer stays testable.
 ///
 /// A template is *data, not code*: the actual look (LUT, transitions, SFX,
-/// title style) lives in a versioned manifest JSON on Cloud Storage, referenced
-/// by [manifestPath]. Adding template number 51 therefore needs no app release.
+/// title style) lives in a versioned manifest JSON. It is read from Cloud
+/// Storage at [manifestPath], or straight from [manifestJson] when the document
+/// embeds it — projects without a Storage bucket (Storage needs the Blaze
+/// plan) still open in the editor that way. Adding template number 51 therefore
+/// needs no app release.
 class Template {
   const Template({
     required this.id,
@@ -20,6 +23,7 @@ class Template {
     required this.downloadCount,
     required this.order,
     required this.tags,
+    this.manifestJson,
     this.coverImageUrl,
     this.previewVideoUrl,
     this.minAppVersion = '0.1.0',
@@ -42,6 +46,11 @@ class Template {
   /// Storage path of the manifest JSON, e.g.
   /// `templates/kgf_action/v1/manifest.json`.
   final String manifestPath;
+
+  /// The manifest itself, when the Firestore document embeds it as a JSON
+  /// string. Preferred over [manifestPath] so a project with no Storage bucket
+  /// can still run the editor.
+  final String? manifestJson;
 
   /// Plain URLs, nullable until real artwork is uploaded — the UI must render
   /// a generated gradient cover instead of a broken image when they are null.
